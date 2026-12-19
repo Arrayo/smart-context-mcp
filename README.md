@@ -1999,7 +1999,7 @@ export DEVCTX_CACHE_WARMING=false
 
 ## Requirements
 
-- **Node.js:** 18+ (22+ recommended for SQLite features)
+- **Node.js:** 20+ (22+ recommended for SQLite features)
 - **Git:** For diff-aware context and git blame
 - **ripgrep:** Included via `@vscode/ripgrep` (no system install needed)
 
