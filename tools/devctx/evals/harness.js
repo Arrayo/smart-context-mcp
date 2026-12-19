@@ -66,8 +66,9 @@ const evaluateSearch = (result, task, root) => {
     : false;
 
   return {
-    precision5: expectedNorm.length > 0 ? hitsTop5.length / expectedNorm.length : 1,
-    precision10: expectedNorm.length > 0 ? hitsTop10.length / expectedNorm.length : 1,
+    precision5: top5.filter((file) => matchesExpectedFile(file, expectedNorm)).length / 5,
+    precision10: top10.filter((file) => matchesExpectedFile(file, expectedNorm)).length / 10,
+    recall5: expectedNorm.length > 0 ? hitsTop5.length / expectedNorm.length : 1,
     recall: expectedNorm.length > 0 ? hitsTop10.length / expectedNorm.length : 1,
     wrongFileTop1,
     totalMatches: result.totalMatches,
@@ -77,7 +78,7 @@ const evaluateSearch = (result, task, root) => {
     indexFreshness: result.indexFreshness,
     sourceBreakdown: result.sourceBreakdown,
     confidenceLevel: result.confidence?.level ?? null,
-    searchTokens: result.metrics?.compressedTokens ?? 0,
+    searchTokens: countTokens(JSON.stringify(result)),
   };
 };
 
@@ -94,7 +95,7 @@ const evaluateSymbol = async (topFile, symbols, root) => {
     return {
       symbolHits: hits.length,
       symbolTotal: symbols.length,
-      symbolTokens: result.metrics?.compressedTokens ?? 0,
+      symbolTokens: countTokens(JSON.stringify(result)),
     };
   } catch {
     return { symbolHits: 0, symbolTotal: symbols.length, symbolTokens: 0 };
@@ -108,7 +109,7 @@ const evaluateContext = async (task, root) => {
     const latencyMs = Date.now() - start;
 
     const contextItems = result.context ?? [];
-    const contextFiles = contextItems.map((item) => item.file);
+    const contextFiles = [...new Set(contextItems.map((item) => item.file))];
     const expectedNorm = task.expectedFiles.map((file) => file.replace(/\\/g, '/'));
     const expectedSymbols = (task.expectedSymbols ?? []).map((symbol) => symbol.toLowerCase());
     const hits = expectedNorm.filter((file) => contextFiles.some((candidate) => candidate.endsWith(file) || candidate === file));
@@ -133,10 +134,11 @@ const evaluateContext = async (task, root) => {
     const primaryHit = matchesExpectedFile(primaryItem?.file ?? '', expectedNorm);
 
     return {
-      contextPrecision: expectedNorm.length > 0 ? hits.length / expectedNorm.length : 1,
+      contextPrecision: contextFiles.length ? contextFiles.filter((file) => matchesExpectedFile(file, expectedNorm)).length / contextFiles.length : 0,
+      contextRecall: expectedNorm.length > 0 ? hits.length / expectedNorm.length : 1,
       contextFiles: contextFiles.length,
       contextItems: contextItems.length,
-      contextTokens: result.metrics?.totalTokens ?? 0,
+      contextTokens: countTokens(JSON.stringify(result)),
       previewTokens: result.metrics?.previewTokens ?? countPreviewTokens(contextItems),
       indexOnlyItems: result.metrics?.indexOnlyItems ?? contextItems.filter((item) => item.readMode === 'index-only').length,
       contentItems: result.metrics?.contentItems ?? contextItems.filter((item) => typeof item.content === 'string' && item.content.length > 0).length,
@@ -158,6 +160,7 @@ const evaluateContext = async (task, root) => {
   } catch {
     return {
       contextPrecision: 0,
+      contextRecall: 0,
       contextFiles: 0,
       contextItems: 0,
       contextTokens: 0,
@@ -200,16 +203,18 @@ const runTask = async (task, root) => {
   const searchResult = await smartSearch({ query: task.query, cwd: root, intent });
   const searchMetrics = evaluateSearch(searchResult, task, root);
 
-  let symbolMetrics = { symbolHits: 0, symbolTotal: 0, symbolTokens: 0 };
+  let symbolMetrics = { symbolHits: 0, symbolTotal: task.expectedSymbols?.length ?? 0, symbolTokens: 0 };
   let followUpReads = 0;
   let tokensToSuccess = searchMetrics.searchTokens;
   let symbolSuccessReached = false;
+  let allSymbolTokens = 0;
 
   if (task.expectedSymbols?.length > 0 && searchResult.topFiles?.length > 0) {
     for (const topFile of searchResult.topFiles.slice(0, 5)) {
       followUpReads++;
       const candidate = await evaluateSymbol(topFile.file, task.expectedSymbols, root);
 
+      allSymbolTokens += candidate.symbolTokens;
       if (!symbolSuccessReached) {
         tokensToSuccess += candidate.symbolTokens;
       }
@@ -217,7 +222,7 @@ const runTask = async (task, root) => {
       if (candidate.symbolHits > symbolMetrics.symbolHits) {
         symbolMetrics = candidate;
       }
-      if (symbolMetrics.symbolHits === symbolMetrics.symbolTotal) {
+      if (candidate.symbolHits === candidate.symbolTotal && candidate.symbolTotal > 0) {
         symbolSuccessReached = true;
         break;
       }
@@ -230,8 +235,8 @@ const runTask = async (task, root) => {
   }
 
   const latencyMs = Date.now() - start;
-  const searchTokens = searchMetrics.searchTokens + symbolMetrics.symbolTokens;
-  const searchPass = searchMetrics.precision5 >= 0.5 && (symbolMetrics.symbolTotal === 0 || symbolMetrics.symbolHits > 0);
+  const searchTokens = searchMetrics.searchTokens + allSymbolTokens;
+  const searchPass = searchMetrics.recall5 >= 0.5 && (symbolMetrics.symbolTotal === 0 || symbolMetrics.symbolHits > 0);
 
   const pass = toolMode === 'context'
     ? (contextMetrics?.pass ?? false)
@@ -337,6 +342,8 @@ const run = async () => {
 
   const summary = {
     timestamp: new Date().toISOString(),
+    metricVersion: 2,
+    tokenScope: 'serialized-tool-response-estimate',
     mode: isBaseline ? 'baseline' : 'full',
     toolMode,
     fixtureRoot: evalRoot,
@@ -345,6 +352,7 @@ const run = async () => {
     failed: results.filter((r) => !r.pass).length,
     avgPrecision5: +(results.reduce((a, r) => a + r.precision5, 0) / results.length).toFixed(3),
     avgPrecision10: +(results.reduce((a, r) => a + r.precision10, 0) / results.length).toFixed(3),
+    avgRecall5: +(results.reduce((a, r) => a + r.recall5, 0) / results.length).toFixed(3),
     avgRecall: +(results.reduce((a, r) => a + r.recall, 0) / results.length).toFixed(3),
     wrongFileRate: +(results.filter((r) => r.wrongFileTop1).length / results.length).toFixed(3),
     avgFollowUpReads: +(results.reduce((a, r) => a + r.followUpReads, 0) / results.length).toFixed(2),
@@ -375,6 +383,7 @@ const run = async () => {
       const previewEligible = ctxResults.filter((r) => r.context.previewSymbolRecall != null);
       const primaryPreviewEligible = ctxResults.filter((r) => r.context.primaryPreviewRecall != null);
       summary.contextMetrics = {
+        avgContextRecall: +(ctxResults.reduce((a, r) => a + r.context.contextRecall, 0) / ctxResults.length).toFixed(3),
         avgContextPrecision: +(ctxResults.reduce((a, r) => a + r.context.contextPrecision, 0) / ctxResults.length).toFixed(3),
         avgContextItems: +(ctxResults.reduce((a, r) => a + r.context.contextItems, 0) / ctxResults.length).toFixed(2),
         avgContextTokens: Math.round(ctxResults.reduce((a, r) => a + r.context.contextTokens, 0) / ctxResults.length),
@@ -454,7 +463,12 @@ const run = async () => {
   return summary;
 };
 
-run().catch((err) => {
+run().then((summary) => {
+  if (process.argv.includes('--strict') && (
+    summary.failed > 0
+    || (summary.contextMetrics && summary.contextMetrics.contextPassed !== summary.contextMetrics.contextTotal)
+  )) process.exitCode = 1;
+}).catch((err) => {
   console.error(err);
   process.exit(1);
 });

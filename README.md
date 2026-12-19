@@ -17,6 +17,13 @@ MCP server that reduces AI agent token usage by up to 90% through intelligent co
   </a>
 </p>
 
+## Automatic workspace scoping
+
+When a normal task names an unambiguous nested project (for example, `Fix loadUser in user-service` or `Fix apps/user-service/src/api.ts`), smart_context can select that project and create its own index on demand. Paths returned in context and the graph remain relative to the original workspace. Explicit entry files can also select a project. No recursive project catalog is required. Ambiguous or cross-project tasks, diff and prefetch retain workspace-wide retrieval. A configured DEVCTX_INDEX_DIR also retains workspace-wide retrieval. Scoped graph coverage is limited to that project's indexed files; query the workspace for cross-project dependencies.
+
+Index schema v8 stores raw import specifiers, refreshes derived graph structures once per incremental batch, and automatically rebuilds older indices. Scoped indices are revalidated on a short interval as they are accessed.
+
+
 ## What it is
 
 An MCP (Model Context Protocol) server that provides specialized tools for reading, searching, and managing code context efficiently. Instead of loading full files or returning massive search results, it compresses information while preserving what matters for the task.
@@ -49,7 +56,7 @@ Minor release built around a **semantic engine**. MCP grows from **20 → 22 too
 - **Impact analysis.** `smart_code(action='impact')` splits **direct** hits (semantic: definitions, references, implementations) from **transitive** files (import graph, `maxHops` default 2) and related tests, plus coverage flags. `risk.level` is labelled `basis: 'heuristic'` and says so in its own `note` — it is a ranking aid, not semantic certainty.
 - **Scope-aware rename, dry run by default.** `smart_code(action='rename')` uses `findRenameLocations` and **`dryRun: true` is the default**: the first call returns the planned per-file diff hunks (`before`/`after` per line) and writes nothing. Error conflicts (invalid or reserved `newName`, same name, unresolved target, path escape, missing file, blast radius over `maxFiles`) always block the write. `name-collision` is a heuristic warning that only blocks with `strict: true`, because the check doesn't verify scope overlap. After a real write, `diagnosticsAfter` reports remaining TypeScript errors in the touched files. `smart_edit` remains the tool for non-semantic textual replacements.
 - **`smart_output` (new tool).** Persistent output/artifact store (`shell`, `test`, `build`, `lint`, `diff`) so a stack trace from twenty turns ago is recoverable **without rerunning the command**. Actions: `save`, `search`, `excerpt`, `summary`, `list`, `stats`, `prune`. Content is scrubbed for likely secrets before persistence and truncated head+tail above `DEVCTX_OUTPUT_MAX_BYTES` (256KB) so the failing tail always survives. Retention via `DEVCTX_OUTPUT_RETENTION_DAYS` (14) and `DEVCTX_OUTPUT_MAX_PER_KIND` (50). Identical output for the same `kind`+`command` is deduped into `repeat_count`. Automatic capture from `smart_shell`/`smart_test` is opt-in via `DEVCTX_OUTPUT_STORE=true` (then `smart_shell` returns an `outputRef`); explicit `save`/`search` always work. Degrades with `degraded: true` instead of throwing when SQLite is unavailable or locked.
-- **Opt-in semantic expansion in `smart_context`.** `include: ['semantic']` expands context through real definitions, references and implementations rather than text similarity, and every item gains a `whyIncluded` explanation. Off by default until the precision@5 benchmark justifies otherwise.
+- **Semantic expansion in `smart_context`.** `include: ['semantic']` expands context through real definitions, references and implementations rather than text similarity, and every item gains a `whyIncluded` explanation. Automatic for explicit caller/reference/implementation questions with a unique indexed JS/TS symbol in projects of up to 500 indexed files and a context budget of at least 3,000 tokens. Explicit include options override automatic selection.
 - **Richer ADR/spec awareness and graph paths** carried over from the same roadmap: ADR sections are indexed as `kind='adr'` / `'adr-section'`, and `smart_context` can return graph **paths** between two files or symbols.
 
 - **Shared `tokenBudget` across tools.** `smart_read`, `smart_read_batch`, `smart_context`, `smart_turn` (`start` + `end`) and `smart_resume` now accept `tokenBudget: number | { id?, maxTokens, shared? }`. When `shared:true` (or `id` set), the budget is reused across calls inside the same task — so a multi-step agent flow can stay under a hard token ceiling without per-call bookkeeping. Responses include `taskBudget`, `remainingBudget`, and `budgetDetails` (`scope`, `actions`, degraded mode) when the budget actually changed the output.
@@ -430,7 +437,7 @@ This MCP **does not intercept** your prompts magically. Here's what actually hap
 - Architecture: Index-first, minimal-detail
 
 **Storage (`.devctx/`):** Local context database
-- `index.json` - Symbol index (functions, classes, imports, ADRs, sections) — `INDEX_VERSION 7`
+- `index.json` - Symbol index (functions, classes, imports, ADRs, sections) — `INDEX_VERSION 8`
 - `state.sqlite` - Sessions, metrics, patterns, task handoffs, test failures, explain/read caches, persisted outputs (Node 22+, `node:sqlite`, schema 9)
 - `metrics.jsonl` - Opt-in legacy file, only when `DEVCTX_METRICS_FILE=path.jsonl` is set
 - `~/.devctx/global.db` - Cross-project memory (opt-in via `DEVCTX_GLOBAL_MEMORY=true`)
@@ -1897,7 +1904,7 @@ cd ../api-service && npx build-index
 
 All data stored in `.devctx/`:
 
-- `index.json` - Symbol index (`INDEX_VERSION 7`: ADR + ADR sections, richer Python/Go)
+- `index.json` - Symbol index (`INDEX_VERSION 8`: ADR + ADR sections, richer Python/Go)
 - `state.sqlite` - Sessions, metrics, patterns, task handoffs, test failures, explain cache (Node 22+)
 - `metrics.jsonl` - Opt-in legacy file, only when `DEVCTX_METRICS_FILE=path.jsonl` is set
 
@@ -1918,7 +1925,7 @@ This MCP is **secure by default**:
 - ✅ **Allowlist-only commands** - Only safe diagnostic commands (`ls`, `git status`, `npm test`, etc.)
 - ✅ **No shell operators** - Blocks `|`, `&`, `;`, `>`, `<`, `` ` ``, `$()`
 - ✅ **Path validation** - Cannot escape project root
-- ✅ **No write access** - Cannot modify your code
+- ✅ **Controlled source edits** - Explicit smart_edit and semantic rename (dry-run by default for rename); shell commands are not unrestricted
 - ✅ **Repository safety** - Prevents accidental commit of local state
 - ✅ **Resource limits** - 15s timeout, 10MB buffer
 
@@ -2043,7 +2050,7 @@ export DEVCTX_CACHE_WARMING=false
   query: string;
   intent?: 'implementation' | 'debug' | 'tests' | 'config' | 'docs' | 'explore';
   cwd?: string;
-  maxFiles?: number; // 1-50, default 15
+  maxFiles?: number; // 1-50, default 5
 }
 ```
 

@@ -5,7 +5,7 @@ import { projectRoot } from './paths.js';
 const assertInsideProject = (fullPath, root = projectRoot) => {
   const relative = path.relative(root, fullPath);
 
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+  if ((relative === '..' || relative.startsWith('..' + path.sep)) || path.isAbsolute(relative)) {
     throw new Error(`Path escapes project root: ${fullPath}`);
   }
 };
@@ -13,6 +13,27 @@ const assertInsideProject = (fullPath, root = projectRoot) => {
 export const resolveSafePath = (inputPath = '.', root = projectRoot) => {
   const fullPath = path.resolve(root, inputPath);
   assertInsideProject(fullPath, root);
+  const actualRoot = fs.realpathSync(root);
+  let ancestor = fullPath;
+  while (true) {
+    try {
+      // lstat also detects dangling symlinks: fail closed rather than treating
+      // them as a missing future file.
+      fs.lstatSync(ancestor);
+      assertInsideProject(fs.realpathSync(ancestor), actualRoot);
+      break;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      try {
+        if (fs.lstatSync(ancestor).isSymbolicLink()) throw new Error(`Unresolved symbolic link: ${ancestor}`);
+      } catch (linkError) {
+        if (linkError.code !== 'ENOENT') throw linkError;
+      }
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw error;
+      ancestor = parent;
+    }
+  }
   return fullPath;
 };
 

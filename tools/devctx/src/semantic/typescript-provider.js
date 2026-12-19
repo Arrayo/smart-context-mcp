@@ -16,7 +16,7 @@ const walkSourceFiles = (root) => {
         if (!IGNORED_DIRS.has(entry.name)) visit(path.join(directory, entry.name));
         continue;
       }
-      if (SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+      if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
         files.push(path.join(directory, entry.name));
       }
     }
@@ -203,10 +203,10 @@ export const createTypeScriptProvider = ({ root = process.cwd() } = {}) => {
     const preferred = filePath
       ? [path.resolve(projectRoot, filePath)]
       : [];
-    const candidates = [
+    const candidates = [...new Set([
       ...preferred,
       ...project.fileNames.map((fileName) => path.resolve(fileName)),
-    ].filter((fileName, index, all) => all.indexOf(fileName) === index);
+    ])];
 
     let best = null;
     for (const absolutePath of candidates) {

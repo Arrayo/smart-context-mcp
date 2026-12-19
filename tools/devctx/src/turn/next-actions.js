@@ -1,3 +1,5 @@
+import { inferIntent } from '../utils/query-extraction.js';
+
 const INTENT_HINTS = [
   { intent: 'debug',          re: /\b(?:bug|fail\w*|error|broken|crash|stack[- ]?trace|regression|fix\w*)\b/i },
   { intent: 'tests',          re: /\b(?:tests?|specs?|coverage|TDD|unit|integration)\b/i },
@@ -13,7 +15,10 @@ const inferIntentFromPrompt = (prompt) => {
   for (const { intent, re } of INTENT_HINTS) {
     if (re.test(prompt)) return intent;
   }
-  return 'explore';
+  const normalized = prompt.normalize('NFD').replace(/\p{M}/gu, '');
+  if (/\b(?:revisa|revisar|audita|auditar|revision|auditoria)\b/i.test(normalized)) return 'review';
+  if (/\b(?:refactoriza|refactorizar|renombra|renombrar|migra|migrar)\b/i.test(normalized)) return 'refactor';
+  return inferIntent(prompt);
 };
 
 const truncatePrompt = (prompt, limit = 80) => {
@@ -26,12 +31,13 @@ const action = (tool, args, why, when) => ({ tool, args, why, ...(when ? { when 
 
 export const deriveStartActions = ({ prompt, intent, mode, refreshedContext, summaryResult } = {}) => {
   const finalIntent = intent ?? inferIntentFromPrompt(prompt);
+  const retrievalIntent = ['refactor', 'review'].includes(finalIntent) ? 'implementation' : finalIntent;
   const shortPrompt = truncatePrompt(prompt);
 
   if (mode === 'blocked_guided') {
     return [
-      action('repo_safety', {}, 'Surface what is blocking persistence and follow recommendedActions', 'first'),
-      action('smart_search', { query: shortPrompt || '<refine query>', intent: finalIntent }, 'Read-only exploration is allowed while repo safety is unfixed'),
+      action('smart_doctor', {}, 'Surface what is blocking persistence and follow recommendedActions', 'first'),
+      action('smart_search', { query: shortPrompt || '<refine query>', intent: retrievalIntent }, 'Read-only exploration is allowed while repo safety is unfixed'),
       action('smart_turn', { phase: 'end', event: 'blocker' }, 'Record the blocker explicitly so it propagates to the next agent', 'after-fix-or-blocker'),
     ];
   }
@@ -42,8 +48,8 @@ export const deriveStartActions = ({ prompt, intent, mode, refreshedContext, sum
       .map((f) => (typeof f === 'string' ? f : f?.file ?? f?.path ?? null))
       .filter(Boolean);
     return [
-      action('smart_read', { mode: 'outline', paths: top }, 'Start from refreshed top files in outline mode (cheapest) before any full reads', 'first'),
-      action('smart_read', { mode: 'symbol', paths: top.slice(0, 1) }, 'Drill into a specific symbol once you have the structure', 'on-demand'),
+      action('smart_read_batch', { files: top.map((path) => ({ path, mode: 'outline' })) }, 'Start from refreshed top files in outline mode (cheapest) before any full reads', 'first'),
+      action('smart_read', { mode: 'symbol', filePath: top[0], symbol: '<key symbol>' }, 'Drill into a specific symbol once you have the structure', 'on-demand'),
       action('smart_turn', { phase: 'end', event: 'milestone' }, 'Checkpoint on first meaningful progress'),
     ];
   }
@@ -81,7 +87,7 @@ export const deriveStartActions = ({ prompt, intent, mode, refreshedContext, sum
     );
   } else if (finalIntent === 'refactor' || finalIntent === 'implementation') {
     actions.push(
-      action('smart_context', { task: shortPrompt, intent: finalIntent }, 'Curated context with graph expansion — replaces multiple search/read calls', 'first'),
+      action('smart_context', { task: shortPrompt, intent: retrievalIntent }, 'Curated context with graph expansion — replaces multiple search/read calls', 'first'),
       action('smart_read', { mode: 'outline' }, 'Outline mode before reading whole files'),
       action('smart_read', { mode: 'explain', symbol: '<key symbol>' }, 'Offline structural explanation for any unfamiliar symbol', 'on-demand'),
       action('smart_test', { action: 'affected' }, 'Identify tests to re-run as you change code'),
@@ -113,7 +119,7 @@ export const deriveStartActions = ({ prompt, intent, mode, refreshedContext, sum
 export const deriveEndActions = ({ event, checkpoint, mutationSafety, workflow } = {}) => {
   if (mutationSafety?.blocked) {
     return [
-      action('repo_safety', {}, 'Fix repo safety before expecting persistence', 'first'),
+      action('smart_doctor', {}, 'Fix repo safety before expecting persistence', 'first'),
       action('smart_turn', { phase: 'end', event: 'blocker' }, 'Record blocker so the next agent picks it up'),
     ];
   }

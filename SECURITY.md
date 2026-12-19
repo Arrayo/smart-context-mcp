@@ -15,10 +15,9 @@
 - Metrics database (`.devctx/state.sqlite`)
 
 ✅ **Write access:**
-- `.devctx/` directory only (index, metrics, sessions)
-- No write access to source code
-- No write access to configuration files
-- No write access outside project root
+- `.devctx/` for index, metrics and sessions. Opt-in global memory also writes under `~/.devctx/`.
+- Explicit `smart_edit` and `smart_code(action="rename", dryRun=false)` can modify project files. Rename defaults to dry run.
+- Project paths are validated; explicitly configured cross-project access and local global memory have separate roots.
 
 ✅ **Execute access:**
 - Allowlisted diagnostic commands only (see below)
@@ -28,15 +27,15 @@
 
 ### What This MCP Cannot Do
 
-❌ **Network access:** No HTTP requests, no external APIs
+❌ **Built-in external APIs:** No external model API is required. Allowed project scripts execute with the permissions of the local process and may access the network.
 
-❌ **File system escape:** Cannot read/write outside project root
+❌ **Unrestricted direct file access:** Direct file operations validate the configured roots. Project scripts are not OS-sandboxed.
 
 ❌ **Arbitrary execution:** Cannot run non-allowlisted commands
 
 ❌ **Privilege escalation:** Cannot use `sudo`, `su`, or similar
 
-❌ **Data exfiltration:** No network, no external writes
+❌ **Automatic external telemetry:** No external model or telemetry service is required. Only run project scripts you trust.
 
 ❌ **Process manipulation:** Cannot kill processes, modify system
 

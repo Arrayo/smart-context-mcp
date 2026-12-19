@@ -4,7 +4,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { rgPath } from '@vscode/ripgrep';
 import { buildMetrics, persistMetrics } from '../metrics.js';
-import { loadIndex, queryIndex, queryRelated } from '../index.js';
+import { loadIndexForQuery, queryIndex, queryRelated } from '../index.js';
 import { countTokens } from '../tokenCounter.js';
 import { projectRoot } from '../utils/paths.js';
 import { isBinaryBuffer, isDockerfile, resolveSafePath } from '../utils/fs.js';
@@ -23,13 +23,13 @@ const execFile = promisify(execFileCallback);
 const supportedGlobs = [
   '*.js', '*.jsx', '*.ts', '*.tsx', '*.json', '*.mjs', '*.cjs',
   '*.py', '*.toml', '*.yaml', '*.yml', '*.md', '*.graphql', '*.gql', '*.sql',
-  '*.go', '*.rs', '*.java', '*.sh', '*.bash', '*.zsh', '*.tf', '*.tfvars', '*.hcl',
+  '*.go', '*.rs', '*.java', '*.cs', '*.kt', '*.kts', '*.php', '*.swift', '*.sh', '*.bash', '*.zsh', '*.tf', '*.tfvars', '*.hcl',
   'Dockerfile', 'Dockerfile.*',
 ];
 const ignoredDirs = IGNORED_DIRS;
 const ignoredFileNames = new Set(IGNORED_FILE_NAMES);
-const fallbackExtensions = new Set(['.js', '.jsx', '.ts', '.tsx', '.json', '.mjs', '.cjs', '.py', '.toml', '.yaml', '.yml', '.md', '.graphql', '.gql', '.sql', '.go', '.rs', '.java', '.sh', '.bash', '.zsh', '.tf', '.tfvars', '.hcl']);
-const likelySourceExtensions = new Set(['.js', '.jsx', '.ts', '.tsx', '.py', '.graphql', '.gql', '.sql', '.go', '.rs', '.java', '.sh', '.bash', '.zsh']);
+const fallbackExtensions = new Set(['.js', '.jsx', '.ts', '.tsx', '.json', '.mjs', '.cjs', '.py', '.toml', '.yaml', '.yml', '.md', '.graphql', '.gql', '.sql', '.go', '.rs', '.java', '.cs', '.kt', '.kts', '.php', '.swift', '.sh', '.bash', '.zsh', '.tf', '.tfvars', '.hcl']);
+const likelySourceExtensions = new Set(['.js', '.jsx', '.ts', '.tsx', '.py', '.graphql', '.gql', '.sql', '.go', '.rs', '.java', '.cs', '.kt', '.kts', '.php', '.swift', '.sh', '.bash', '.zsh']);
 const likelyConfigExtensions = new Set(['.json', '.toml', '.yaml', '.yml', '.tf', '.tfvars', '.hcl']);
 const lowSignalNames = ['changelog', 'readme', 'migration', 'license', 'licence', 'contributing', 'authors', 'code_of_conduct', 'security', 'history'];
 const testPatterns = ['.test.', '.spec.', '__tests__', '__mocks__', 'fixtures'];
@@ -152,7 +152,7 @@ export const walk = (dir, files = [], stats = { skippedDirs: 0 }) => {
       continue;
     }
 
-    if (isSearchableFile(entry.name, fullPath)) {
+    if (entry.isFile() && isSearchableFile(entry.name, fullPath)) {
       files.push(fullPath);
     }
   }
@@ -199,7 +199,7 @@ const buildRgBaseArgs = () => {
 };
 
 const runRg = async (root, pattern, extraArgs = []) => {
-  const args = [...buildRgBaseArgs(), ...extraArgs, pattern, '.'];
+  const args = [...buildRgBaseArgs(), ...extraArgs, '--', pattern, '.'];
   try {
     const { stdout } = await execFile(rgPath, args, {
       cwd: root,
@@ -868,6 +868,25 @@ const applyResponseBudget = (response, maxTokens) => {
   return finalize(budgeted, true);
 };
 
+// A dependency declaration can be absent (e.g. a package with no dependencies).
+// Surface existing conventional manifests as candidates, never as text matches.
+const dependencyManifestCandidates = (root, query) => {
+  if (!/^(?:dependencies|dependency management|project dependencies|dependencias|dependencias del proyecto)$/i.test(query.trim())) return [];
+  const names = ['package.json', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml',
+    'pom.xml', 'build.gradle', 'build.gradle.kts', 'composer.json', 'Gemfile'];
+  const candidates = [];
+  for (const name of names) {
+    try {
+      const file = resolveSafePath(name, root);
+      if (fs.statSync(file).isFile()) candidates.push({
+        file, count: 0, score: 0, boostSource: 'manifest', matchedBy: 'manifest',
+        whyRanked: 'Conventional dependency manifest; no literal query match',
+      });
+    } catch { /* not present or not inside the scope */ }
+  }
+  return candidates;
+};
+
 const DEFAULT_RESULT_FILES = 5;
 const MAX_COMPACT_RESULT_FILES = 15;
 
@@ -930,7 +949,7 @@ const filterGroupsByKinds = (groups, loadedIndex, indexRoot, kinds) => {
   });
 };
 
-export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, mode, semantic = false, semanticLimit = 8, maxTokens, _testForceWalk = false, _testIgnoreSessionSignals = false, progress: enableProgress = false }) => {
+export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, mode, semantic = false, semanticLimit = 8, maxTokens, _indexRoot, _returnAllTopFiles = false, _testForceWalk = false, _testIgnoreSessionSignals = false, progress: enableProgress = false }) => {
   const progress = enableProgress ? createProgressReporter('smart_search') : null;
   const startTime = Date.now();
   const resolvedMode = resolveSearchMode({ mode, semantic });
@@ -940,7 +959,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     progress.report({ phase: 'searching', query });
   }
   
-  const root = resolveSafePath(cwd);
+  const root = resolveSafePath(cwd, _indexRoot ?? projectRoot);
   const rgResult = _testForceWalk ? null : await searchWithRipgrep(root, query, resolvedMode);
   const usedFallback = rgResult === null;
   const engine = usedFallback ? 'walk' : 'rg';
@@ -984,12 +1003,12 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   });
   const validIntent = intent && VALID_INTENTS.has(intent) ? intent : undefined;
 
-  const indexRoot = projectRoot;
+  const indexRoot = _indexRoot ?? projectRoot;
   let indexHits = null;
   let graphHits = null;
   let indexFreshness = 'unavailable';
   let loadedIndex = null;
-  const sessionSignals = _testIgnoreSessionSignals ? null : await loadActiveSessionSignals();
+  const sessionSignals = _testIgnoreSessionSignals || indexRoot !== projectRoot ? null : await loadActiveSessionSignals();
   const noiseHints = isGlobalMemoryEnabled() ? (await getNoiseHints({ projectPath: indexRoot })).hints : [];
   
   if (progress) {
@@ -999,7 +1018,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   await ensureIndexReady({ root: indexRoot });
   
   try {
-    loadedIndex = loadIndex(indexRoot);
+    loadedIndex = loadIndexForQuery(indexRoot);
     if (loadedIndex) {
       indexFreshness = 'fresh';
       const hits = queryIndex(loadedIndex, query);
@@ -1054,12 +1073,17 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     ? Math.min(50, groups.length, Math.max(effectiveMaxFiles + 5, effectiveMaxFiles * 2))
     : undefined;
 
+  const manifestCandidates = resolvedMode !== 'needle' && !normalizedKinds?.length && dedupedMatches.length === 0
+    ? dependencyManifestCandidates(root, query).slice(0, effectiveMaxFiles)
+    : [];
   const rawText = dedupedMatches.map(formatMatch).join('\n');
   const baseCompactText = truncate(
     buildCompactResult(cappedGroups, dedupedMatches.length, query, root, searchMode, provenance, groups.length, resolvedMode, suggestions),
     5000,
   );
-  let compressedText = baseCompactText;
+  let compressedText = manifestCandidates.length
+    ? `No literal matches for "${query}". Possible dependency manifests (inspect to verify):\n${manifestCandidates.map(item => path.relative(root, item.file)).join('\n')}`
+    : baseCompactText;
   if (validBudget && countTokens(compressedText) > validBudget) {
     compressedText = truncateByTokens(compressedText, validBudget);
   }
@@ -1080,7 +1104,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   recordDevctxOperation();
 
   let retrievalConfidence = 'high';
-  if (dedupedMatches.length === 0) retrievalConfidence = 'none';
+  if (dedupedMatches.length === 0) retrievalConfidence = manifestCandidates.length ? 'low' : 'none';
   else if (searchMode === 'terms') retrievalConfidence = 'low';
   else if (searchMode === 'regex') retrievalConfidence = 'medium';
   else if (usedFallback) retrievalConfidence = provenance?.skippedItemsTotal > 0 ? 'low' : 'medium';
@@ -1110,7 +1134,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     ...(groups.length > cappedGroups.length ? { totalFiles: groups.length } : {}),
     ...(nextSuggestedMaxFiles ? { nextSuggestedMaxFiles } : {}),
     ...(suggestions.length > 0 ? { suggestions } : {}),
-    topFiles: cappedGroups.slice(0, 5).map((group) => ({
+    topFiles: manifestCandidates.length ? manifestCandidates : cappedGroups.slice(0, _returnAllTopFiles ? cappedGroups.length : 5).map((group) => ({
       file: group.file,
       count: group.count,
       score: group.score,
@@ -1119,6 +1143,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
       scoreBreakdown: group.scoreBreakdown,
       whyRanked: group.whyRanked,
     })),
+    ...(manifestCandidates.length ? { candidateSource: 'manifest', candidateFiles: manifestCandidates.length } : {}),
     matches: compressedText,
   };
 
@@ -1130,7 +1155,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
 
   if (shouldIncludeSemanticBlock) {
     try {
-      const index = loadIndex(root);
+      const index = loadIndexForQuery(root);
       if (index) {
         const idf = buildIndexCorpusIdf(index);
         const symbolRanks = semanticRankSymbols({ query, index, limit: semanticLimit, idf });

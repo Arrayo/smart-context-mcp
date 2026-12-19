@@ -161,11 +161,14 @@ test('sqlite storage - imports legacy sessions, metrics, and active session idem
   }
 });
 
-test.skip('sqlite storage - compactState prunes stale sessions and old events while preserving active session (SKIPPED: fragile test with time-dependent assertions)', async () => {
+test('sqlite storage - compactState prunes stale sessions and old events while preserving active session', { skip: SKIP_SQLITE_TESTS ? 'SQLite support requires Node 22+' : false }, async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devctx-sqlite-compact-'));
   const filePath = path.join(tmpRoot, '.devctx', 'state.sqlite');
-  const cutoffOld = '2026-01-01T00:00:00.000Z';
-  const cutoffNew = '2026-03-28T10:00:00.000Z';
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  const cutoffOld = new Date(now - 90 * day).toISOString();
+  const cutoffNew = new Date(now - day).toISOString();
+  const oldEvents = [cutoffOld, new Date(now - 89 * day).toISOString(), new Date(now - 88 * day).toISOString()];
 
   try {
     await initializeStateDb({ filePath });
@@ -218,13 +221,13 @@ test.skip('sqlite storage - compactState prunes stale sessions and old events wh
         VALUES('project', 'stale-active', ?)
       `).run(cutoffOld);
 
-      for (const createdAt of [cutoffOld, '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z']) {
+      for (const createdAt of oldEvents) {
         db.prepare(`
           INSERT INTO session_events(session_id, event_type, payload_json, token_cost, created_at)
           VALUES('event-session', 'append', '{}', 0, ?)
         `).run(createdAt);
       }
-      for (const createdAt of [cutoffOld, '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z']) {
+      for (const createdAt of oldEvents) {
         db.prepare(`
           INSERT INTO metrics_events(
             tool, action, session_id, target, raw_tokens, compressed_tokens, saved_tokens,

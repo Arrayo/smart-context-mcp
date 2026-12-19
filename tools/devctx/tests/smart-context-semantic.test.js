@@ -113,7 +113,7 @@ test('expandWithSemantic falls back without throwing', async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('smart_context semantic include is opt-in and adds whyIncluded', async () => {
+test('smart_context semantic expansion respects explicit include and activates automatically', async () => {
   const root = makeFixture();
   const previousRoot = projectRoot;
   setProjectRoot(root);
@@ -150,6 +150,11 @@ test('smart_context semantic include is opt-in and adds whyIncluded', async () =
     assert.ok(['typescript', 'fallback', 'none'].includes(semantic.semantic.provider));
     assert.ok(semantic.stats.semantic?.enabled);
     assert.ok(semantic.context.every((item) => typeof item.whyIncluded === 'string'));
+    const automatic = await smartContext({ task: 'inspect loadUser callers', detail: 'minimal', maxTokens: 4000 });
+    assert.equal(automatic.semantic?.provider, 'typescript');
+    assert.ok(automatic.semantic.symbolsResolved.some(item => item.symbol === 'loadUser' && item.found));
+    const ordinary = await smartContext({ task: 'fix loadUser', detail: 'minimal', maxTokens: 4000 });
+    assert.equal(ordinary.semantic, undefined);
   } finally {
     setProjectRoot(previousRoot);
     fs.rmSync(root, { recursive: true, force: true });

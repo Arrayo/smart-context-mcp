@@ -4,7 +4,7 @@ import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { rgPath } from '@vscode/ripgrep';
 import { buildMetrics, persistMetrics } from '../metrics.js';
-import { loadIndex, queryIndex, queryRelated, getGraphCoverage } from '../index.js';
+import { loadIndexForQuery, queryIndex, queryRelated, getGraphCoverage } from '../index.js';
 import { isDockerfile, readTextFile } from '../utils/fs.js';
 import { projectRoot } from '../utils/paths.js';
 import { truncate } from '../utils/text.js';
@@ -95,7 +95,7 @@ const extractRange = (content, startLine, endLine) => {
 
 const lookupIndexLine = (fullPath, symbolName, root = projectRoot) => {
   try {
-    const index = loadIndex(root);
+    const index = loadIndexForQuery(root);
     if (!index) return { line: undefined, used: false };
     const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
     const hits = queryIndex(index, symbolName);
@@ -263,6 +263,7 @@ const generateSymbolContent = (fullPath, content, symbol) => {
 const truncateByTokens = (text, maxTokens) => {
   const marker = `\n[truncated to fit ${maxTokens} token budget]`;
   const markerTokens = countTokens(marker);
+  if (markerTokens > maxTokens) return "";
   const budget = Math.max(1, maxTokens - markerTokens);
 
   const lines = text.split('\n');
@@ -286,12 +287,12 @@ const truncateByTokens = (text, maxTokens) => {
 };
 
 const cachedGenerate = async (fullPath, extension, content, mode, mtime, root = projectRoot, selector = '') => {
-  const key = buildCacheKey(fullPath, mode);
+  const contentHash = buildContentHash(content);
+  const key = buildCacheKey(fullPath, mode, JSON.stringify([selector, contentHash]));
   const hit = getCached(key, mtime);
   if (hit !== null) return { text: hit, cached: true };
 
   const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
-  const contentHash = buildContentHash(content);
   const persistent = await safeGetReadCache({ relPath, mode, selector, contentHash });
   if (persistent?.payload?.text) {
     setCache(key, mtime, persistent.payload.text);
@@ -307,12 +308,12 @@ const cachedGenerate = async (fullPath, extension, content, mode, mtime, root = 
 const cachedSymbol = async (fullPath, content, symbol, mtime, root = projectRoot) => {
   const symbols = Array.isArray(symbol) ? symbol : [symbol];
   const extra = symbols.join(',');
-  const key = buildCacheKey(fullPath, 'symbol', extra);
+  const contentHash = buildContentHash(content);
+  const key = buildCacheKey(fullPath, 'symbol', JSON.stringify([extra, contentHash]));
   const hit = getCached(key, mtime);
   if (hit !== null) return { text: hit.text, indexHint: hit.indexHint, cached: true };
 
   const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
-  const contentHash = buildContentHash(content);
   const persistent = await safeGetReadCache({ relPath, mode: 'symbol', selector: extra, contentHash });
   if (persistent?.payload?.text) {
     setCache(key, mtime, { text: persistent.payload.text, indexHint: persistent.payload.indexHint });
@@ -327,7 +328,7 @@ const cachedSymbol = async (fullPath, content, symbol, mtime, root = projectRoot
 
 const cachedRange = (content, startLine, endLine, fullPath, mtime) => {
   const extra = `${startLine ?? ''}-${endLine ?? ''}`;
-  const key = buildCacheKey(fullPath, 'range', extra);
+  const key = buildCacheKey(fullPath, 'range', JSON.stringify([extra, buildContentHash(content)]));
   const hit = getCached(key, mtime);
   if (hit !== null) return { text: hit, cached: true };
   const text = extractRange(content, startLine, endLine);
@@ -412,7 +413,7 @@ export const extractTypeReferences = (definitionText, index, relPath) => {
 };
 
 export const buildSymbolContext = async (fullPath, symbolNames, root) => {
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
   const sections = { callers: [], tests: [], types: [] };
   const hints = [];
@@ -504,12 +505,18 @@ const formatContextSections = (sections) => {
   return parts.length > 0 ? '\n' + parts.join('\n') : '';
 };
 
-export const smartRead = async ({ filePath, mode = 'outline', startLine, endLine, symbol, maxTokens, tokenBudget, context: includeContext, cwd, progress: enableProgress = false }) => {
+export const smartRead = async ({ filePath, mode = 'outline', startLine, endLine, symbol, maxTokens, tokenBudget, context: includeContext, cwd, progress: enableProgress = false, includeMetrics = false }) => {
   const progress = enableProgress ? createProgressReporter('smart_read') : null;
   const startTime = Date.now();
   const normalizedTokenBudget = normalizeTokenBudget(tokenBudget);
   const budgetWindow = resolveTokenBudgetWindow({ tokenBudget: normalizedTokenBudget, maxTokens });
   
+  if (budgetWindow.effectiveMaxTokens === 0) {
+    return { filePath, mode, content: "", truncated: true, budgetApplied: true,
+      taskBudget: normalizedTokenBudget, remainingBudget: 0,
+      budgetDetails: { scope: "content", maxTokens: 0, actions: ["budget_exhausted"], finalMode: mode } };
+  }
+
   let fullPath, content;
   const effectiveRoot = cwd || projectRoot;
   
@@ -652,13 +659,15 @@ export const smartRead = async ({ filePath, mode = 'outline', startLine, endLine
     };
   }
 
-  if (validBudget && (mode === 'range' || mode === 'symbol' || mode === 'explain') && countTokens(compressedText) > validBudget) {
+  let budgetTruncated = false;
+  if (validBudget && countTokens(compressedText) > validBudget) {
+    budgetTruncated = true;
     compressedText = truncateByTokens(compressedText, validBudget);
   }
 
   const rawMode = effectiveMode === 'full' || effectiveMode === 'range';
   const parser = mode === 'explain' ? 'structural' : (rawMode ? 'raw' : resolveParserType(extension, fullPath));
-  const truncated = compressedText.includes('[truncated ');
+  const truncated = budgetTruncated || compressedText.includes('[truncated ') || Boolean(validBudget && compressedText === '');
   const budgetDetails = buildBudgetDetails({ requestedMode: mode, effectiveMode, validBudget, truncated });
 
   const metrics = buildMetrics({
@@ -717,6 +726,7 @@ export const smartRead = async ({ filePath, mode = 'outline', startLine, endLine
   };
   if (mode === 'symbol' || mode === 'explain') result.indexHint = indexHintUsed;
   result.cached = cacheHit;
+  if (includeMetrics) result.metrics = metrics;
   if (normalizedTokenBudget) result.taskBudget = normalizedTokenBudget;
   if (normalizedTokenBudget) {
     result.remainingBudget = consumeTokenBudget({

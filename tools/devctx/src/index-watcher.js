@@ -5,7 +5,7 @@ import {
   reindexFile,
   removeFileFromIndex,
   persistIndex,
-  buildIndex,
+  refreshIndexDerived,
 } from './index.js';
 import { projectRoot } from './utils/paths.js';
 import { IGNORED_DIRS, IGNORED_FILE_NAMES, IGNORED_FILE_PATTERNS } from './config/ignored-paths.js';
@@ -57,19 +57,20 @@ export const applyChanges = ({ index, root, changes }) => {
   for (const relPath of changes) {
     const kind = classifyChange(root, relPath);
     if (kind === 'removed') {
-      removeFileFromIndex(index, relPath);
+      removeFileFromIndex(index, relPath, { deferDerived: true });
       removed += 1;
       continue;
     }
     if (kind === 'changed') {
       try {
-        reindexFile(index, root, relPath);
+        reindexFile(index, root, relPath, { deferDerived: true });
         touched += 1;
       } catch {
         // best-effort; ignore individual failures
       }
     }
   }
+  if (touched || removed) refreshIndexDerived(index, root);
   return { touched, removed };
 };
 
@@ -102,13 +103,12 @@ const flushNow = async (state, root) => {
   state.flushing = true;
   state.flushPromise = (async () => {
     try {
-      let index = loadIndex(root);
-      if (!index) {
-        index = buildIndex(root);
-      }
+      const index = loadIndex(root);
+      // Do not trigger a full workspace index just because a file changed.
+      if (!index) return { touched: 0, removed: 0, skipped: true };
       const { touched, removed } = applyChanges({ index, root, changes: batch });
       if (touched > 0 || removed > 0) {
-        await persistIndex(index, root);
+        if (!await persistIndex(index, root)) throw new Error('Could not persist index');
       }
       state.stats.flushes += 1;
       state.stats.filesReindexed += touched;
