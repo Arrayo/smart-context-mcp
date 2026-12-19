@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { mergeTaskSizeMetrics } from './kpi-utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RESULTS_DIR = path.resolve(__dirname, 'results');
@@ -16,46 +17,25 @@ const runJsonScript = (scriptPath, args = []) => {
   return JSON.parse(raw);
 };
 
-const average = (items) => items.length > 0
-  ? +(items.reduce((sum, value) => sum + value, 0) / items.length).toFixed(3)
-  : 0;
-
-const mergeTaskSizeMetrics = (left = {}, right = {}) => {
-  const sizes = new Set([...Object.keys(left), ...Object.keys(right)]);
-  const merged = {};
-
-  for (const size of sizes) {
-    const entries = [];
-    if (left[size]) entries.push(left[size]);
-    if (right[size]) entries.push(right[size]);
-    if (entries.length === 0) continue;
-
-    merged[size] = {
-      count: entries.reduce((sum, entry) => sum + (entry.count ?? 0), 0),
-      avgTokens: average(entries.map((entry) => entry.avgTokens ?? 0)),
-      avgLatencyMs: average(entries.map((entry) => entry.avgLatencyMs ?? 0)),
-    };
-  }
-
-  return merged;
-};
-
 const run = () => {
   const selfEval = runJsonScript('./evals/harness.js', ['--root=../..', '--corpus=./evals/corpus/self-tasks.json', '--tool=both', '--json']);
   const realworldEval = runJsonScript('./evals/realworld-eval.js', ['--json']);
 
   const baseline = {
     generatedAt: new Date().toISOString(),
+    metricVersion: selfEval.summary.metricVersion,
     sources: {
       selfEval: {
         outPath: selfEval.outPath,
         avgPrecision5: selfEval.summary.avgPrecision5,
         avgRecall: selfEval.summary.avgRecall,
+        avgRecall5: selfEval.summary.avgRecall5,
         avgTokens: selfEval.summary.avgTokens,
         byTaskSize: selfEval.summary.byTaskSize,
       },
       realworldEval: {
         outPath: realworldEval.outPath,
+        failedScenarios: realworldEval.summary.failedScenarios,
         rereadTaskRate: realworldEval.summary.rereadTaskRate,
         rereadCallRate: realworldEval.summary.rereadCallRate,
         byTaskSize: realworldEval.summary.byTaskSize,

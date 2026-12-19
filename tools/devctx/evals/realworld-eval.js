@@ -166,7 +166,7 @@ const runContextScenario = async (scenario, countTokens) => {
   const result = await smartContext(opts);
   const latencyMs = Date.now() - start;
 
-  const contextTokens = countTokens(JSON.stringify(result.context ?? []));
+  const contextTokens = countTokens(JSON.stringify(result));
   const filesReturned = result.context?.length ?? 0;
   const filesWithContent = result.context?.filter((c) => c.content?.length > 10).length ?? 0;
   const expectedHits = (scenario.expectedFiles ?? []).filter((ef) =>
@@ -191,7 +191,7 @@ const runContextScenario = async (scenario, countTokens) => {
           const readResult = await smartRead({ filePath: primaryFile, mode: 'symbol', symbol: sym });
           if (readResult.content?.length > 10) {
             followUpNeeded++;
-            followUpTokens += countTokens(readResult.content);
+            followUpTokens += countTokens(JSON.stringify(readResult));
           }
         } catch {}
       }
@@ -221,7 +221,7 @@ const runSearchScenario = async (scenario, countTokens) => {
   const start = Date.now();
   const result = await smartSearch({ query: scenario.query, cwd: '.' });
   const latencyMs = Date.now() - start;
-  const matchTokens = countTokens(result.matches ?? '');
+  const matchTokens = countTokens(JSON.stringify(result));
   const verification = scenario.verify(result);
 
   return {
@@ -281,7 +281,8 @@ const run = async () => {
     }
   }
 
-  const contextResults = results.filter((r) => r.selfSufficient !== undefined);
+  const contextResults = results.filter((r) => r.type !== 'search-comparison');
+  const failedScenarios = results.filter((r) => r.error !== undefined).length;
   const selfSufficientCount = contextResults.filter((r) => r.selfSufficient).length;
   const totalContextTokens = contextResults.reduce((sum, r) => sum + (r.contextTokens ?? 0), 0);
   const totalFollowUpTokens = contextResults.reduce((sum, r) => sum + (r.followUpTokens ?? 0), 0);
@@ -292,6 +293,7 @@ const run = async () => {
   const summary = {
     timestamp: new Date().toISOString(),
     scenarios: results.length,
+    failedScenarios,
     contextScenarios: contextResults.length,
     selfSufficient: selfSufficientCount,
     selfSufficiencyRate: `${Math.round((selfSufficientCount / (contextResults.length || 1)) * 100)}%`,
@@ -305,11 +307,12 @@ const run = async () => {
     rereadTaskRate: ratio(rereadTasks, contextResults.length),
     rereadCallRate: ratio(totalFollowUpCalls, contextResults.length),
     byTaskSize: summarizeTaskSizes(results, (subset) => ({
+      failed: subset.filter((r) => r.error !== undefined).length,
       avgLatencyMs: Math.round(average(subset, (r) => r.latencyMs ?? 0)),
       avgTokens: Math.round(average(subset, (r) => r.totalTokens ?? r.matchTokens ?? 0)),
       selfSufficientRate: ratio(
         subset.filter((r) => r.selfSufficient === true).length,
-        subset.filter((r) => r.selfSufficient !== undefined).length,
+        subset.filter((r) => r.type !== 'search-comparison').length,
       ),
     })),
   };

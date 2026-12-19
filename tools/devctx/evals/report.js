@@ -35,7 +35,7 @@ const findLatestComparable = (currentPath, currentData) => {
     const candidatePath = path.join(RESULTS_DIR, name);
     const candidate = readJson(candidatePath);
     if (!candidate) continue;
-    if (candidate.toolMode === currentData.toolMode) {
+    if (candidate.toolMode === currentData.toolMode && (candidate.metricVersion ?? 1) === (currentData.metricVersion ?? 1)) {
       return { path: candidatePath, data: candidate, label: 'previous' };
     }
   }
@@ -43,7 +43,7 @@ const findLatestComparable = (currentPath, currentData) => {
   const baselinePath = findLatest((name) => name.startsWith('eval-baseline-') && name.endsWith('.json'));
   if (!baselinePath) return null;
   const baseline = readJson(baselinePath);
-  if (!baseline) return null;
+  if (!baseline || baseline.toolMode !== currentData.toolMode || (baseline.metricVersion ?? 1) !== (currentData.metricVersion ?? 1)) return null;
   return { path: baselinePath, data: baseline, label: 'baseline' };
 };
 
@@ -71,6 +71,7 @@ console.log('');
 console.log(`  Date:       ${data.timestamp}`);
 console.log(`  Mode:       ${data.mode ?? 'full'}`);
 console.log(`  Tool mode:  ${data.toolMode ?? 'search'}`);
+console.log(`  Metrics:    v${data.metricVersion ?? 1} (only compared with the same version)`);
 console.log(`  Tasks:      ${data.totalTasks}`);
 console.log(`  Passed:     ${data.passed}/${data.totalTasks} (${((data.passed / data.totalTasks) * 100).toFixed(0)}%)${delta(data.passed, comparison?.data?.passed)}`);
 if (comparison) console.log(`  Compared:   ${comparison.data.timestamp} (${comparison.label}: ${path.basename(comparison.path)})`);

@@ -454,6 +454,11 @@ export const smartContext = async ({
     };
   }
 
+  if (effectiveMaxTokens === 0) {
+    return { success: true, context: [], taskBudget: normalizedTokenBudget, remainingBudget: 0,
+      budgetDetails: { scope: 'content', maxTokens: 0, actions: ['budget_exhausted'] } };
+  }
+
   if (progress) {
     progress.report({ phase: 'planning', task: task.substring(0, 80) });
   }
@@ -546,7 +551,9 @@ export const smartContext = async ({
     }
     
     const searchResults = await Promise.all(
-      queryCandidates.map((query) => smartSearch({ query, cwd: '.', intent: resolvedIntent }))
+      queryCandidates.map((query) => smartSearch({ query, cwd: '.', intent: resolvedIntent,
+        ...(literalPatterns.includes(query) ? { mode: 'needle' } : {}),
+      }))
     );
     const seedMap = new Map();
 
@@ -702,7 +709,7 @@ export const smartContext = async ({
   for (const item of readPlan) {
     const basePayload = buildContextItemPayload(item, index, detailMode, 'index-only', null, { includeWhy });
     const baseTokens = countTokens(JSON.stringify(basePayload));
-    if (totalCompressedTokens + baseTokens > effectiveMaxTokens && context.length > 0) break;
+    if (totalCompressedTokens + baseTokens > effectiveMaxTokens) break;
 
     const contextIndex = context.length;
     context.push(basePayload);
@@ -720,6 +727,7 @@ export const smartContext = async ({
     
     const batchResults = await smartReadBatch({
       files: pendingReads.map(({ item }) => ({ path: item.absPath, mode: item.mode })),
+      includeMetrics: true,
     });
 
     for (let i = 0; i < pendingReads.length; i++) {
@@ -742,7 +750,7 @@ export const smartContext = async ({
       const newTokens = countTokens(JSON.stringify(enrichedPayload));
       const tokenDelta = newTokens - oldTokens;
 
-      if (totalCompressedTokens + tokenDelta > effectiveMaxTokens && pending.contextIndex > 0) continue;
+      if (totalCompressedTokens + tokenDelta > effectiveMaxTokens) continue;
 
       context[pending.contextIndex] = enrichedPayload;
       filesWithContent.add(pending.item.rel);

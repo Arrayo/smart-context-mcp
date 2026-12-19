@@ -333,9 +333,9 @@ const buildStartRecommendedPath = ({
   const steps = [];
 
   if (mutationSafety?.blocked) {
-    nextTools.push('repo_safety', 'smart_search', 'smart_read');
+    nextTools.push('smart_doctor', 'smart_search', 'smart_read');
     steps.push(buildRecommendedStep(
-      'repo_safety',
+      'smart_doctor',
       'Pause persisted-write workflows, surface blockedBy, and follow recommendedActions before retrying checkpoints or workflow tracking.',
       'required',
     ));
@@ -424,9 +424,9 @@ const buildEndRecommendedPath = ({ event, checkpoint, mutationSafety, workflow, 
   const steps = [];
 
   if (mutationSafety?.blocked) {
-    nextTools.push('repo_safety', 'smart_search', 'smart_read');
+    nextTools.push('smart_doctor', 'smart_search', 'smart_read');
     steps.push(buildRecommendedStep(
-      'repo_safety',
+      'smart_doctor',
       'Fix repo safety before expecting checkpoints, workflow tracking, or hook state writes to persist.',
       'required',
     ));

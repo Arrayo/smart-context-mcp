@@ -265,7 +265,7 @@ test('smart_turn reports workflow tracking blocked when state sqlite is staged',
         autoTracked: false,
       });
       assert.equal(result.recommendedPath.mode, 'blocked_guided');
-      assert.equal(result.recommendedPath.nextTools[0], 'repo_safety');
+      assert.equal(result.recommendedPath.nextTools[0], 'smart_doctor');
       assert.match(result.recommendedPath.next, /recommendedActions/i);
 
       const active = await getWorkflowMetrics({ sessionId: 'turn-workflow-blocked', completed: false, limit: 1 });
@@ -332,7 +332,7 @@ test('smart_turn end exposes mutationSafety when checkpoint writes are blocked b
     });
     assert.equal(result.message, result.mutationSafety.message);
     assert.equal(result.recommendedPath.mode, 'blocked_guided');
-    assert.equal(result.recommendedPath.nextTools[0], 'repo_safety');
+    assert.equal(result.recommendedPath.nextTools[0], 'smart_doctor');
   } finally {
     execFileSync('git', ['rm', '--cached', '-f', '.devctx/state.sqlite'], { cwd: turnTestRoot, stdio: 'ignore' });
     await smartSummary({ action: 'reset', sessionId: 'turn-end-blocked' });

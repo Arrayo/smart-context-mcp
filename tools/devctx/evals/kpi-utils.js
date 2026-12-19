@@ -51,3 +51,20 @@ export const summarizeTaskSizes = (items, buildMetrics) => {
 
   return summary;
 };
+
+// Weight a bucket by its actual sample size, not the number of sources.
+export const mergeTaskSizeMetrics = (left = {}, right = {}) => {
+  const merged = {};
+  for (const size of new Set([...Object.keys(left), ...Object.keys(right)])) {
+    const entries = [left[size], right[size]].filter((entry) => entry?.count > 0);
+    const count = entries.reduce((sum, entry) => sum + entry.count, 0);
+    if (!count) continue;
+    const weighted = (key) => {
+      const available = entries.filter((entry) => Number.isFinite(entry[key]));
+      const denominator = available.reduce((sum, entry) => sum + entry.count, 0);
+      return denominator ? +(available.reduce((sum, entry) => sum + entry[key] * entry.count, 0) / denominator).toFixed(3) : null;
+    };
+    merged[size] = { count, avgTokens: weighted('avgTokens'), avgLatencyMs: weighted('avgLatencyMs') };
+  }
+  return merged;
+};

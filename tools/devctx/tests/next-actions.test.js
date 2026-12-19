@@ -17,6 +17,13 @@ describe('next-actions :: inferIntentFromPrompt', () => {
     assert.equal(inferIntentFromPrompt('understand how X reaches Y'), 'explore');
   });
 
+  it('routes natural Spanish requests without an explicit mode', () => {
+    assert.equal(inferIntentFromPrompt('Corrige el fallo de autenticación'), 'debug');
+    assert.equal(inferIntentFromPrompt('Revisa los cambios del servicio'), 'review');
+    assert.equal(inferIntentFromPrompt('Refactoriza el servicio de pagos'), 'refactor');
+    assert.equal(inferIntentFromPrompt('Añade un método de pago'), 'implementation');
+  });
+
   it('falls back to explore for empty/unknown prompts', () => {
     assert.equal(inferIntentFromPrompt(''), 'explore');
     assert.equal(inferIntentFromPrompt('do the thing'), 'explore');
@@ -25,21 +32,21 @@ describe('next-actions :: inferIntentFromPrompt', () => {
 });
 
 describe('next-actions :: deriveStartActions', () => {
-  it('blocked_guided returns repo_safety first', () => {
+  it('blocked_guided returns smart_doctor first', () => {
     const actions = deriveStartActions({ prompt: 'add feature', mode: 'blocked_guided' });
-    assert.equal(actions[0].tool, 'repo_safety');
+    assert.equal(actions[0].tool, 'smart_doctor');
     assert.ok(toolNames(actions).includes('smart_turn'));
   });
 
-  it('guided_refresh seeds smart_read with topFiles (file-keyed)', () => {
+  it('guided_refresh seeds smart_read_batch with topFiles (file-keyed)', () => {
     const actions = deriveStartActions({
       prompt: 'something',
       mode: 'guided_refresh',
       refreshedContext: { topFiles: [{ file: 'src/a.js' }, { file: 'src/b.js' }] },
     });
-    assert.equal(actions[0].tool, 'smart_read');
-    assert.deepEqual(actions[0].args.paths, ['src/a.js', 'src/b.js']);
-    assert.equal(actions[0].args.mode, 'outline');
+    assert.equal(actions[0].tool, 'smart_read_batch');
+    assert.deepEqual(actions[0].args.files, [{ path: 'src/a.js', mode: 'outline' }, { path: 'src/b.js', mode: 'outline' }]);
+    assert.equal(actions[1].args.filePath, 'src/a.js');
   });
 
   it('guided_refresh also supports path-keyed and string entries', () => {
@@ -48,7 +55,7 @@ describe('next-actions :: deriveStartActions', () => {
       mode: 'guided_refresh',
       refreshedContext: { topFiles: [{ path: 'src/a.js' }, 'src/b.js', { unknown: true }] },
     });
-    assert.deepEqual(actions[0].args.paths, ['src/a.js', 'src/b.js']);
+    assert.deepEqual(actions[0].args.files, [{ path: 'src/a.js', mode: 'outline' }, { path: 'src/b.js', mode: 'outline' }]);
   });
 
   it('debug intent leads with smart_test(last_failure)', () => {
@@ -76,6 +83,7 @@ describe('next-actions :: deriveStartActions', () => {
     const actions = deriveStartActions({ prompt: 'refactor the cart service', mode: 'guided_context' });
     const tools = toolNames(actions);
     assert.equal(actions[0].tool, 'smart_context');
+    assert.equal(actions[0].args.intent, 'implementation');
     assert.ok(tools.includes('smart_test'));
   });
 
@@ -104,9 +112,9 @@ describe('next-actions :: deriveStartActions', () => {
 });
 
 describe('next-actions :: deriveEndActions', () => {
-  it('blocked → repo_safety first', () => {
+  it('blocked → smart_doctor first', () => {
     const actions = deriveEndActions({ mutationSafety: { blocked: true } });
-    assert.equal(actions[0].tool, 'repo_safety');
+    assert.equal(actions[0].tool, 'smart_doctor');
   });
 
   it('skipped checkpoint → suggest milestone retry', () => {

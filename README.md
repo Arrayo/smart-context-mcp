@@ -1918,7 +1918,7 @@ This MCP is **secure by default**:
 - ✅ **Allowlist-only commands** - Only safe diagnostic commands (`ls`, `git status`, `npm test`, etc.)
 - ✅ **No shell operators** - Blocks `|`, `&`, `;`, `>`, `<`, `` ` ``, `$()`
 - ✅ **Path validation** - Cannot escape project root
-- ✅ **No write access** - Cannot modify your code
+- ✅ **Controlled source edits** - Explicit smart_edit and semantic rename (dry-run by default for rename); shell commands are not unrestricted
 - ✅ **Repository safety** - Prevents accidental commit of local state
 - ✅ **Resource limits** - 15s timeout, 10MB buffer
 
@@ -2043,7 +2043,7 @@ export DEVCTX_CACHE_WARMING=false
   query: string;
   intent?: 'implementation' | 'debug' | 'tests' | 'config' | 'docs' | 'explore';
   cwd?: string;
-  maxFiles?: number; // 1-50, default 15
+  maxFiles?: number; // 1-50, default 5
 }
 ```
 

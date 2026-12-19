@@ -1,7 +1,7 @@
 import { smartRead } from './smart-read.js';
 import { countTokens } from '../tokenCounter.js';
 
-export const smartReadBatch = async ({ files, maxTokens, tokenBudget }) => {
+export const smartReadBatch = async ({ files, maxTokens, tokenBudget, includeMetrics = false }) => {
   const results = [];
   let totalTokens = 0;
   let filesSkipped = 0;
@@ -17,6 +17,7 @@ export const smartReadBatch = async ({ files, maxTokens, tokenBudget }) => {
         endLine: item.endLine,
         maxTokens: item.maxTokens,
         tokenBudget,
+        includeMetrics,
       });
 
       if (readResult.error) {
@@ -42,6 +43,7 @@ export const smartReadBatch = async ({ files, maxTokens, tokenBudget }) => {
         parser: readResult.parser,
         truncated: readResult.truncated,
         content: readResult.content,
+        ...(includeMetrics && readResult.metrics ? { metrics: readResult.metrics } : {}),
         ...(readResult.indexHint !== undefined ? { indexHint: readResult.indexHint } : {}),
         ...(readResult.chosenMode ? { chosenMode: readResult.chosenMode } : {}),
         ...(readResult.budgetApplied ? { budgetApplied: true, budgetDetails: readResult.budgetDetails } : {}),

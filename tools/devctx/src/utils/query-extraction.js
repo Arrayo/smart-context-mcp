@@ -6,6 +6,16 @@ const INTENT_KEYWORDS = {
   implementation: ['implement', 'add', 'create', 'build', 'feature', 'refactor', 'update', 'modify'],
 };
 
+const SPANISH_INTENT_KEYWORDS = {
+  debug: ['corrige', 'corregir', 'arregla', 'arreglar', 'fallo', 'fallos', 'falla', 'depura', 'depurar', 'excepcion'],
+  tests: ['prueba', 'pruebas', 'cobertura', 'testea'],
+  config: ['configura', 'configurar', 'configuracion', 'despliega', 'despliegue', 'entorno'],
+  docs: ['explica', 'explicar', 'documenta', 'documentacion', 'guia'],
+  implementation: ['implementa', 'implementar', 'anade', 'anadir', 'agrega', 'crea', 'crear', 'refactoriza', 'modifica', 'actualiza'],
+};
+const normalizeWords = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const spanishIntentWords = new Set(Object.values(SPANISH_INTENT_KEYWORDS).flat());
+
 const STOP_WORDS = new Set([
   'the', 'a', 'an', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'is', 'are',
   'was', 'were', 'be', 'been', 'and', 'or', 'but', 'not', 'this', 'that', 'it',
@@ -13,6 +23,7 @@ const STOP_WORDS = new Set([
   'has', 'have', 'had', 'from', 'by', 'about', 'into', 'my', 'our', 'your',
   'can', 'could', 'will', 'would', 'should', 'may', 'might', 'i', 'we', 'you',
   'all', 'each', 'every', 'me', 'us', 'them', 'its',
+  'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'del', 'para', 'por', 'que', 'como', 'con', 'sin', 'este', 'esta', 'estos', 'estas', 'donde', 'cuando', 'cual', 'sobre', 'quiero', 'necesito', 'dime', 'busca', 'buscar', 'muestra', 'revisa', 'revisar',
 ]);
 
 const LOW_SIGNAL_QUERY_WORDS = new Set([
@@ -27,17 +38,19 @@ const LOW_SIGNAL_QUERY_WORDS = new Set([
 ]);
 
 const IDENTIFIER_RE = /\b[a-z][a-zA-Z0-9]*[A-Z][a-zA-Z0-9]*\b|\b[A-Z][a-zA-Z0-9]{2,}\b|\b[a-z]{2,}_[a-z_]+\b/g;
-const QUERY_TOKEN_RE = /[a-zA-Z0-9_]+/g;
+const QUERY_TOKEN_RE = /[\p{L}\p{N}_]+/gu;
 
 const uniqueList = (items = []) => [...new Set(items.filter(Boolean))];
 
 export const inferIntent = (task) => {
   const lower = task.toLowerCase();
+  const words = new Set(normalizeWords(task).match(/[a-z0-9_]+/g) ?? []);
   let best = 'explore';
   let bestScore = 0;
 
   for (const [intent, keywords] of Object.entries(INTENT_KEYWORDS)) {
-    const score = keywords.filter((kw) => lower.includes(kw)).length;
+    const score = keywords.filter((kw) => lower.includes(kw)).length
+      + (SPANISH_INTENT_KEYWORDS[intent] ?? []).filter((kw) => words.has(kw)).length;
     if (score > bestScore) { bestScore = score; best = intent; }
   }
 
@@ -103,7 +116,7 @@ const extractKeywordQueries = (task, { allowIntentKeywords = false } = {}) => {
         if (/^\d+$/.test(token)) return false;
         if (STOP_WORDS.has(token)) return false;
         if (LOW_SIGNAL_QUERY_WORDS.has(token)) return false;
-        if (!allowIntentKeywords && intentKws.has(token)) return false;
+        if (!allowIntentKeywords && (intentKws.has(token) || spanishIntentWords.has(normalizeWords(token)))) return false;
         return true;
       })
       .sort((a, b) => scoreKeywordQuery(b, lowerTask) - scoreKeywordQuery(a, lowerTask)
