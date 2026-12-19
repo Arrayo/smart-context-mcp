@@ -41,3 +41,9 @@ jobs:
       - name: Orchestration Release Gate
         if: matrix.node-version == 22
         run: npm run benchmark:orchestration:release
+      - name: Retrieval Quality Gate
+        if: matrix.node-version == 22
+        run: npm run eval:both -- --strict
+      - name: Workspace Scale Gate
+        if: matrix.node-version == 22
+        run: node evals/workspace-scale.js 15000

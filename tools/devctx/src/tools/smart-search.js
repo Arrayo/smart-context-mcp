@@ -868,6 +868,25 @@ const applyResponseBudget = (response, maxTokens) => {
   return finalize(budgeted, true);
 };
 
+// A dependency declaration can be absent (e.g. a package with no dependencies).
+// Surface existing conventional manifests as candidates, never as text matches.
+const dependencyManifestCandidates = (root, query) => {
+  if (!/^(?:dependencies|dependency management|project dependencies|dependencias|dependencias del proyecto)$/i.test(query.trim())) return [];
+  const names = ['package.json', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml',
+    'pom.xml', 'build.gradle', 'build.gradle.kts', 'composer.json', 'Gemfile'];
+  const candidates = [];
+  for (const name of names) {
+    try {
+      const file = resolveSafePath(name, root);
+      if (fs.statSync(file).isFile()) candidates.push({
+        file, count: 0, score: 0, boostSource: 'manifest', matchedBy: 'manifest',
+        whyRanked: 'Conventional dependency manifest; no literal query match',
+      });
+    } catch { /* not present or not inside the scope */ }
+  }
+  return candidates;
+};
+
 const DEFAULT_RESULT_FILES = 5;
 const MAX_COMPACT_RESULT_FILES = 15;
 
@@ -1054,12 +1073,17 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     ? Math.min(50, groups.length, Math.max(effectiveMaxFiles + 5, effectiveMaxFiles * 2))
     : undefined;
 
+  const manifestCandidates = resolvedMode !== 'needle' && !normalizedKinds?.length && dedupedMatches.length === 0
+    ? dependencyManifestCandidates(root, query).slice(0, effectiveMaxFiles)
+    : [];
   const rawText = dedupedMatches.map(formatMatch).join('\n');
   const baseCompactText = truncate(
     buildCompactResult(cappedGroups, dedupedMatches.length, query, root, searchMode, provenance, groups.length, resolvedMode, suggestions),
     5000,
   );
-  let compressedText = baseCompactText;
+  let compressedText = manifestCandidates.length
+    ? `No literal matches for "${query}". Possible dependency manifests (inspect to verify):\n${manifestCandidates.map(item => path.relative(root, item.file)).join('\n')}`
+    : baseCompactText;
   if (validBudget && countTokens(compressedText) > validBudget) {
     compressedText = truncateByTokens(compressedText, validBudget);
   }
@@ -1080,7 +1104,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   recordDevctxOperation();
 
   let retrievalConfidence = 'high';
-  if (dedupedMatches.length === 0) retrievalConfidence = 'none';
+  if (dedupedMatches.length === 0) retrievalConfidence = manifestCandidates.length ? 'low' : 'none';
   else if (searchMode === 'terms') retrievalConfidence = 'low';
   else if (searchMode === 'regex') retrievalConfidence = 'medium';
   else if (usedFallback) retrievalConfidence = provenance?.skippedItemsTotal > 0 ? 'low' : 'medium';
@@ -1110,7 +1134,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     ...(groups.length > cappedGroups.length ? { totalFiles: groups.length } : {}),
     ...(nextSuggestedMaxFiles ? { nextSuggestedMaxFiles } : {}),
     ...(suggestions.length > 0 ? { suggestions } : {}),
-    topFiles: cappedGroups.slice(0, _returnAllTopFiles ? cappedGroups.length : 5).map((group) => ({
+    topFiles: manifestCandidates.length ? manifestCandidates : cappedGroups.slice(0, _returnAllTopFiles ? cappedGroups.length : 5).map((group) => ({
       file: group.file,
       count: group.count,
       score: group.score,
@@ -1119,6 +1143,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
       scoreBreakdown: group.scoreBreakdown,
       whyRanked: group.whyRanked,
     })),
+    ...(manifestCandidates.length ? { candidateSource: 'manifest', candidateFiles: manifestCandidates.length } : {}),
     matches: compressedText,
   };
 

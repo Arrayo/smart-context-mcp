@@ -89,3 +89,24 @@ test('concurrent indexing isolates roots and shares work within a root', async (
     assert.ok(loadIndexForQuery(b).files['api.js']);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('dependency lookup suggests existing manifests without inventing a text match', async () => {
+  const { smartSearch } = await import('../src/tools/smart-search.js');
+  const root = fixture();
+  const previous = projectRoot;
+  try {
+    project(root, '.');
+    setProjectRoot(root);
+    for (const _testForceWalk of [false, true]) {
+      const result = await smartSearch({ query: 'dependencies', _testForceWalk });
+      assert.equal(result.totalMatches, 0);
+      assert.equal(result.retrievalConfidence, 'low');
+      assert.equal(result.topFiles[0].matchedBy, 'manifest');
+      assert.equal(result.topFiles[0].file, path.join(root, 'package.json'));
+      assert.match(result.matches, /No literal matches/);
+    }
+    const exact = await smartSearch({ query: 'dependencies', mode: 'needle' });
+    assert.equal(exact.topFiles.length, 0);
+    assert.equal(exact.retrievalConfidence, 'none');
+  } finally { setProjectRoot(previous); fs.rmSync(root, { recursive: true, force: true }); }
+});

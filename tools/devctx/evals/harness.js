@@ -463,7 +463,12 @@ const run = async () => {
   return summary;
 };
 
-run().catch((err) => {
+run().then((summary) => {
+  if (process.argv.includes('--strict') && (
+    summary.failed > 0
+    || (summary.contextMetrics && summary.contextMetrics.contextPassed !== summary.contextMetrics.contextTotal)
+  )) process.exitCode = 1;
+}).catch((err) => {
   console.error(err);
   process.exit(1);
 });
