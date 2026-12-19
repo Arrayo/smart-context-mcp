@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [2.0.0] - 2026-12-19
 
-Major quality and scalability milestone with no additional runtime dependencies or mandatory user commands.
+Major quality and scalability milestone with no additional direct runtime dependencies or mandatory user commands.
 
 ### Added and improved
 
@@ -14,6 +14,11 @@ Major quality and scalability milestone with no additional runtime dependencies 
 - Automatically expand explicit caller/reference/implementation queries for a unique JS/TS symbol in small indexed projects when the token budget permits; explicit include options remain authoritative.
 - Improve Spanish task routing, read-cache identity, content-budget enforcement, path containment and dependency-manifest discovery without fabricating literal matches.
 - Correct evaluation metrics and restore the formerly skipped SQLite retention regression test.
+
+### Security and compatibility
+
+- Updated the MCP SDK and Zod dependency floors and refreshed transitives to address the 12 reported audit entries. The resolved dependency tree audits cleanly.
+- Node.js 20+ is now required because the patched HTTP adapter declares that minimum. CI covers Node 20/22/24 and fails on high or critical audit findings.
 
 ### Verification
 

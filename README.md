@@ -55,7 +55,7 @@ See [Workflow Metrics](./docs/workflow-metrics.md) and [Adoption Metrics](./docs
 - Automatic semantic expansion for explicit, unambiguous JS/TS relationship queries when within size and token limits.
 - Improved Spanish task routing, read-cache identity, budget handling, and dependency-manifest discovery.
 - Quality gates: 966 local tests passed; the Node 18/20/22 CI matrix, 26-task fixed retrieval/context corpus, and synthetic 15,000-project workspace gate passed.
-- No new runtime dependencies or required tool parameters. Existing indexes rebuild automatically.
+- Existing indexes rebuild automatically; no new mandatory tool parameters. Node.js 20+ is required following the security dependency update (22+ recommended for SQLite).
 
 See [CHANGELOG.md](./CHANGELOG.md) for details. Scale and retrieval results are measured on synthetic fixtures, not a universal performance guarantee.
 
@@ -1833,7 +1833,7 @@ sqlite3 .devctx/state.sqlite "SELECT COUNT(*) FROM sessions"
 ```
 
 **Possible causes:**
-- Node 18-20 → No SQLite (upgrade to 22+)
+- Node 20 → No SQLite (upgrade to 22+)
 - Agent not calling `smart_turn` → No task checkpoints
 - Session ID mismatch → Can't recover checkpoint
 - `.devctx/state.sqlite` tracked/staged → runtime context writes are intentionally blocked until git hygiene is fixed

@@ -677,7 +677,7 @@ Add to `.gitignore`:
 
 ## Requirements
 
-- Node.js 18+ (22+ for SQLite features)
+- Node.js 20+ (22+ for SQLite features)
 - Git (for diff and blame features)
 
 ## Security

@@ -44,7 +44,7 @@ Published files (defined in `tools/devctx/package.json`):
 
 ### Prerequisites
 
-- Node.js 18+ (22+ recommended for SQLite features)
+- Node.js 20+ (22+ recommended for SQLite features)
 - Git
 - npm
 
