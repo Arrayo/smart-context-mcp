@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.0] - 2026-12-19
+
+Major quality and scalability milestone with no additional direct runtime dependencies or mandatory user commands.
+
+### Added and improved
+
+- Automatically scope unambiguous nested-project tasks, keeping paths relative to the workspace; ambiguous and cross-project tasks retain workspace-wide retrieval.
+- Index schema v8 stores raw imports, batches graph updates, caches bounded read-only snapshots and coalesces builds independently per project. Older indexes rebuild automatically.
+- Correct cross-project search results and support additional file extensions in fallback search.
+- Automatically expand explicit caller/reference/implementation queries for a unique JS/TS symbol in small indexed projects when the token budget permits; explicit include options remain authoritative.
+- Improve Spanish task routing, read-cache identity, content-budget enforcement, path containment and dependency-manifest discovery without fabricating literal matches.
+- Correct evaluation metrics and restore the formerly skipped SQLite retention regression test.
+
+### Security and compatibility
+
+- Updated the MCP SDK and Zod dependency floors and refreshed transitives to address the 12 reported audit entries. The resolved dependency tree audits cleanly.
+- Node.js 20+ is now required because the patched HTTP adapter declares that minimum. CI covers Node 20/22/24 and fails on high or critical audit findings.
+
+### Verification
+
+- 966/966 tests passed locally on Node 24, with no failures or skips.
+- GitHub CI passed on Node 18, 20 and 22; the strict retrieval/context corpus passed 26/26, and the 11-scenario orchestration release gate passed.
+- Introduce strict retrieval and synthetic 15,000-project scalability gates into CI. An additional synthetic end-to-end local test with 30,000 source files retrieved only the intended project and dependency without creating a global index. Results are fixture-specific.
+
 ## [1.21.0] - 2026-09-18
 
 Minor release built around a **semantic engine** for JS/TS. MCP grows from **20 → 22 tools** (`smart_code` + `smart_output`). `SQLITE_SCHEMA_VERSION` bumps 8 → 9 (new `outputs` table), migrating automatically on first run. **Zero new runtime dependencies**: the TypeScript LanguageService is read from the `typescript` package already present in the project, and every semantic call degrades to a fallback provider when it cannot initialize. Suite green at 956/957 (1 skipped, 0 fail).

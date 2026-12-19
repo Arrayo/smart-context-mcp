@@ -13,7 +13,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
     strategy:
       matrix:
-        node-version: [18, 20, 22]
+        node-version: [20, 22, 24]
     defaults:
       run:
         working-directory: tools/devctx
@@ -37,7 +37,7 @@ jobs:
         run: npx --yes eslint@9 src/ scripts/
       - name: Audit
         if: matrix.node-version == 22
-        run: npm audit --audit-level=high || true
+        run: npm audit --audit-level=high
       - name: Orchestration Release Gate
         if: matrix.node-version == 22
         run: npm run benchmark:orchestration:release

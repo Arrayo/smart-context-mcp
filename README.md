@@ -48,7 +48,18 @@ An MCP (Model Context Protocol) server that provides specialized tools for readi
 
 See [Workflow Metrics](./docs/workflow-metrics.md) and [Adoption Metrics](./docs/adoption-metrics-design.md) for details.
 
-## Latest Release: `1.21.0`
+## Latest Release: `2.0.0`
+
+- Automatic scope selection for unambiguous nested projects, preserving workspace-relative paths.
+- Incremental index schema v8, bounded index caching, batched dependency graph updates, and corrected cross-project retrieval.
+- Automatic semantic expansion for explicit, unambiguous JS/TS relationship queries when within size and token limits.
+- Improved Spanish task routing, read-cache identity, budget handling, and dependency-manifest discovery.
+- Quality gates: 966 local tests passed; the Node 18/20/22 CI matrix, 26-task fixed retrieval/context corpus, and synthetic 15,000-project workspace gate passed.
+- Existing indexes rebuild automatically; no new mandatory tool parameters. Node.js 20+ is required following the security dependency update (22+ recommended for SQLite).
+
+See [CHANGELOG.md](./CHANGELOG.md) for details. Scale and retrieval results are measured on synthetic fixtures, not a universal performance guarantee.
+
+### Highlights from `1.21.0`
 
 Minor release built around a **semantic engine**. MCP grows from **20 → 22 tools** (`smart_code` + `smart_output`). SQLite schema bumps 8 → 9 (new `outputs` table; auto-migrates on first run). **Zero new runtime dependencies** — the TypeScript LanguageService comes from the `typescript` package you already have, and degrades to a fallback provider when it isn't there.
 
@@ -66,7 +77,7 @@ Minor release built around a **semantic engine**. MCP grows from **20 → 22 too
 - **`global_memory` noise hints.** Per-project, scrubbed noise telemetry persisted to `~/.devctx/global.db` (`noise_hints` table). New actions `noise_stats` and `noise_reset` (full or via `query`). Lets `smart_search` learn which queries the agent already discovered to be noisy in a given repo and adjust ranking, without ever leaking content.
 - **KPI baseline infrastructure.** New scripts `evals/kpi-baseline.js` + `evals/kpi-utils.js` aggregate `harness.js` and `realworld-eval.js` runs into a single JSON snapshot with **top-5 precision, recall, reread task/call rate, and per-task-size buckets (short / long)**. Persists `kpi-baseline-latest.json` for regression detection across releases. New test suite `tests/eval-kpis.test.js`.
 
-### Highlights from `1.20.0` (still current)
+### Highlights from `1.20.0`
 
 Same tool count as `1.19.0`, but several tools gained hard token-budget control, search-mode discipline and second-read cache reuse.
 
@@ -1148,7 +1159,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@1.21.0 (or later)
+# Should show: smart-context-mcp@2.0.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp
@@ -1822,7 +1833,7 @@ sqlite3 .devctx/state.sqlite "SELECT COUNT(*) FROM sessions"
 ```
 
 **Possible causes:**
-- Node 18-20 → No SQLite (upgrade to 22+)
+- Node 20 → No SQLite (upgrade to 22+)
 - Agent not calling `smart_turn` → No task checkpoints
 - Session ID mismatch → Can't recover checkpoint
 - `.devctx/state.sqlite` tracked/staged → runtime context writes are intentionally blocked until git hygiene is fixed
@@ -2181,7 +2192,7 @@ This repository contains the `smart-context-mcp` npm package in `tools/devctx/`:
 │   ├── tests/             ← 740+ unit tests
 │   ├── evals/             ← Benchmarks & scenarios
 │   ├── scripts/           ← CLI binaries
-│   └── package.json       ← Package metadata (v1.21.0)
+│   └── package.json       ← Package metadata (v2.0.0)
 ├── docs/                  ← Documentation (GitHub only)
 ├── .github/workflows/     ← CI/CD with release gating
 └── README.md              ← This file

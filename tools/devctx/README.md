@@ -63,7 +63,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@1.21.0 (or later)
+# Should show: smart-context-mcp@2.0.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp
@@ -677,7 +677,7 @@ Add to `.gitignore`:
 
 ## Requirements
 
-- Node.js 18+ (22+ for SQLite features)
+- Node.js 20+ (22+ for SQLite features)
 - Git (for diff and blame features)
 
 ## Security
