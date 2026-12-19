@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadIndex } from './index.js';
+import { loadIndexForQuery } from './index.js';
 import { withStateDb, getStateDbPath } from './storage/sqlite.js';
 import { projectRoot } from './utils/paths.js';
 
@@ -47,7 +47,7 @@ export const warmCache = async (root = projectRoot, progress = null) => {
     return { warmed: 0, skipped: 0, reason: 'disabled' };
   }
 
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   if (!index) {
     return { warmed: 0, skipped: 0, reason: 'no_index' };
   }
@@ -107,7 +107,7 @@ export const warmCache = async (root = projectRoot, progress = null) => {
 export const shouldWarmCache = async (root = projectRoot) => {
   if (!isCacheWarmingEnabled()) return false;
 
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   if (!index) return false;
 
   const frequentFiles = await getFrequentlyAccessedFiles(root, 10);

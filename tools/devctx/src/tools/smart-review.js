@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
-import { loadIndex, isTestFile, queryRelated } from '../index.js';
+import { loadIndexForQuery, isTestFile, queryRelated } from '../index.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { projectRoot } from '../utils/paths.js';
 import { getChangedFiles } from './smart-context.js';
@@ -86,7 +86,7 @@ export const smartReview = async ({
 
   const root = projectRoot;
   await ensureIndexReady({ root });
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
 
   const changed = await getChangedFiles(ref, root);
   const detailed = await getDetailedDiff(ref, root);

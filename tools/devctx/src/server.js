@@ -199,7 +199,7 @@ export const createDevctxServer = () => {
 
   server.tool(
     'smart_context',
-    'PREFERRED for multi-file tasks. Gets curated context in one call — replaces the manual search → read → read cycle. Combines search + graph expansion + selective reading. Primary files always include content (signatures) in balanced mode — reduces follow-up smart_read calls. Options: intent, maxTokens (budget, default 12000), diff (true for HEAD or branch name), detail (minimal/balanced/deep), include (content/graph/hints/symbolDetail/semantic), prefetch (true for predictive loading). Opt-in semantic expansion: pass include including "semantic" to resolve callers/implementations/tests via TypeScript LanguageService; each context item then includes whyIncluded. Default include omits semantic (import graph remains the fallback). Paths mode: pass `paths: { from, to }` to traverse the import graph between two files or symbols (BFS, max 5 hops by default). Returns the chain of files with signatures per hop, or nearest neighbors when no path exists. Use this instead of multiple smart_read+smart_search cycles to answer "how does X reach Y?". Call smart_context FIRST before individual smart_read/smart_search calls.',
+    'PREFERRED for multi-file tasks. Gets curated context in one call — replaces the manual search → read → read cycle. Combines search + graph expansion + selective reading. Primary files always include content (signatures) in balanced mode — reduces follow-up smart_read calls. Options: intent, maxTokens (budget, default 12000), diff (true for HEAD or branch name), detail (minimal/balanced/deep), include (content/graph/hints/symbolDetail/semantic), prefetch (true for predictive loading). Semantic expansion is automatic for explicit caller/reference/implementation questions with one unambiguous JS/TS symbol in small indexed projects; pass include including "semantic" to force it. Explicit include overrides automatic expansion. Import graph remains the fallback. Nested project paths in the task can automatically scope retrieval. Paths mode: pass `paths: { from, to }` to traverse the import graph between two files or symbols (BFS, max 5 hops by default). Returns the chain of files with signatures per hop, or nearest neighbors when no path exists. Use this instead of multiple smart_read+smart_search cycles to answer "how does X reach Y?". Call smart_context FIRST before individual smart_read/smart_search calls.',
     {
       task: z.string().optional(),
       intent: z.enum(['implementation', 'debug', 'tests', 'config', 'docs', 'explore']).optional(),
@@ -356,7 +356,7 @@ export const createDevctxServer = () => {
       try {
         if (incremental) {
           const { index, stats } = buildIndexIncremental(projectRoot, progress);
-          await persistIndex(index, projectRoot);
+          if (!await persistIndex(index, projectRoot)) throw new Error('Could not persist index');
           const symbolCount = Object.values(index.files).reduce((sum, f) => sum + f.symbols.length, 0);
           const result = { status: 'ok', files: stats.total, symbols: symbolCount, ...stats };
           
@@ -371,7 +371,7 @@ export const createDevctxServer = () => {
         }
 
         const index = buildIndex(projectRoot, progress);
-        await persistIndex(index, projectRoot);
+        if (!await persistIndex(index, projectRoot)) throw new Error('Could not persist index');
         const fileCount = Object.keys(index.files).length;
         const symbolCount = Object.values(index.files).reduce((sum, f) => sum + f.symbols.length, 0);
         const result = { status: 'ok', files: fileCount, symbols: symbolCount };

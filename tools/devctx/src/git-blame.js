@@ -7,7 +7,7 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
-import { loadIndex } from './index.js';
+import { loadIndexForQuery } from './index.js';
 import { projectRoot } from './utils/paths.js';
 
 const execFile = promisify(execFileCallback);
@@ -84,7 +84,7 @@ export const getFileBlame = async (filePath, root = projectRoot) => {
  * @returns {Promise<Array>} Array of { symbol, kind, author, email, date, commit, lineStart, lineEnd }
  */
 export const getSymbolBlame = async (filePath, root = projectRoot) => {
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   if (!index?.files?.[filePath]) {
     return [];
   }
@@ -234,7 +234,7 @@ export const getFileAuthorshipStats = async (filePath, root = projectRoot) => {
  * @returns {Promise<Array>} Array of { file, symbol, kind, author, email, percentage }
  */
 export const findSymbolsByAuthor = async (authorQuery, root = projectRoot, limit = 50) => {
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   if (!index?.files) return [];
 
   const normalizedQuery = authorQuery.toLowerCase();
@@ -284,7 +284,7 @@ export const findSymbolsByAuthor = async (authorQuery, root = projectRoot, limit
  * @returns {Promise<Array>} Array of { file, symbol, kind, author, date, daysAgo }
  */
 export const getRecentlyModifiedSymbols = async (root = projectRoot, limit = 20, daysBack = 30) => {
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   if (!index?.files) return [];
 
   const cutoffDate = new Date();

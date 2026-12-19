@@ -5,7 +5,8 @@ import { promisify } from 'node:util';
 import { smartSearch, VALID_INTENTS } from './smart-search.js';
 import { smartRead } from './smart-read.js';
 import { smartReadBatch } from './smart-read-batch.js';
-import { loadIndex, queryRelated, getGraphCoverage } from '../index.js';
+import { loadIndexForQuery, queryIndex, queryRelated, getGraphCoverage } from '../index.js';
+import { selectWorkspaceScope } from '../workspace-scope.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { buildPathsResult } from '../graph-paths.js';
 import { projectRoot } from '../utils/paths.js';
@@ -237,7 +238,7 @@ const shouldIncludeSymbolSignatures = (item, symbolPreviews) => {
   return symbolPreviews.length === 0;
 };
 
-const buildContextItemPayload = (item, index, detailMode, readMode = 'index-only', content = null, { includeWhy = false } = {}) => {
+const buildContextItemPayload = (item, index, detailMode, readMode = 'index-only', content = null, { includeWhy = false, displayPath = value => value } = {}) => {
   const fileSymbolEntries = getFileSymbolEntries(index, item.rel);
   const symbolPreviews = buildSymbolPreviews(
     fileSymbolEntries,
@@ -253,7 +254,7 @@ const buildContextItemPayload = (item, index, detailMode, readMode = 'index-only
   const evidence = dedupeEvidence(item.evidence ?? []);
 
   return {
-    file: item.rel,
+    file: displayPath(item.rel),
     role: item.role,
     ...(includeWhy ? { whyIncluded: formatReasonIncluded(evidence) } : {}),
     ...(fileSymbols.length > 0 ? { symbols: fileSymbols } : {}),
@@ -359,7 +360,7 @@ const PATH_MODE_MAX_HOPS = 5;
 const runPathsMode = async ({ from, to, maxHops, directed, progress, startTime }) => {
   const root = projectRoot;
   await ensureIndexReady({ root });
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
 
   if (!index) {
     return {
@@ -420,7 +421,7 @@ export const smartContext = async ({
   entryFile,
   diff,
   detail = 'balanced',
-  include = DEFAULT_INCLUDE,
+  include,
   prefetch = false,
   paths,
   pathMaxHops,
@@ -464,7 +465,9 @@ export const smartContext = async ({
   }
   
   const resolvedIntent = (intent && VALID_INTENTS.has(intent)) ? intent : inferIntent(task);
-  const root = projectRoot;
+  const root = selectWorkspaceScope({ root: projectRoot, task, entryFile, diff, prefetch });
+  const scope = path.relative(projectRoot, root).replace(/\\/g, '/');
+  const displayPath = rel => scope ? `${scope}/${rel}` : rel;
   const detailMode = VALID_DETAIL_MODES.has(detail) ? detail : 'balanced';
   const includeSet = new Set(Array.isArray(include) ? include : DEFAULT_INCLUDE);
 
@@ -479,7 +482,7 @@ export const smartContext = async ({
     await ensureIndexReady({ root });
     
     const detailedChanges = await getDetailedDiff(changed.ref, root);
-    const index = loadIndex(root);
+    const index = loadIndexForQuery(root);
     const prioritized = analyzeChangeImpact(detailedChanges, index);
     const expandedFiles = expandChangedContext(changed.files, index, 10);
 
@@ -551,7 +554,7 @@ export const smartContext = async ({
     }
     
     const searchResults = await Promise.all(
-      queryCandidates.map((query) => smartSearch({ query, cwd: '.', intent: resolvedIntent,
+      queryCandidates.map((query) => smartSearch({ query, cwd: '.', _indexRoot: root, intent: resolvedIntent,
         ...(literalPatterns.includes(query) ? { mode: 'needle' } : {}),
       }))
     );
@@ -601,7 +604,7 @@ export const smartContext = async ({
   if (entryFile) {
     try {
       const abs = resolveSafePath(entryFile);
-      if (fs.existsSync(abs)) {
+      if (fs.existsSync(abs) && (!scope || abs.startsWith(root + path.sep))) {
         const rel = path.relative(root, abs).replace(/\\/g, '/');
         const idx = primarySeeds.findIndex((seed) => seed.absPath === abs);
         if (idx >= 0) {
@@ -620,7 +623,7 @@ export const smartContext = async ({
 
   await ensureIndexReady({ root });
   
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
 
   if (prefetch && !diff) {
     try {
@@ -666,8 +669,19 @@ export const smartContext = async ({
   attachSymbolEvidence(expanded, index, symbolCandidates);
   normalizePrimaryCandidate(expanded, task, resolvedIntent);
 
+  // Auto-expand only relational questions with a unique, indexed JS/TS
+  // symbol and a bounded project. Explicit include options always win.
+  const automaticSymbols = !Array.isArray(include) && !diff && effectiveMaxTokens >= 3000
+    && index && Object.keys(index.files).length <= 500
+    && /\b(?:callers?|who calls|references? to|implementations? of|qui[eé]n llama|llamadas a|referencias a|implementaciones de)\b/i.test(task)
+    ? symbolCandidates.filter(symbol => {
+      const hits = queryIndex(index, symbol);
+      return hits.length === 1 && /\.[cm]?[jt]sx?$/.test(hits[0].path);
+    })
+    : [];
+  const automaticSemantic = automaticSymbols.length === 1;
   let semanticSummary = null;
-  if (includeSet.has('semantic')) {
+  if (includeSet.has('semantic') || automaticSemantic) {
     if (progress) {
       progress.report({ phase: 'semantic-expand', symbols: symbolCandidates.slice(0, 3).length });
     }
@@ -675,7 +689,7 @@ export const smartContext = async ({
       semanticSummary = await expandWithSemantic({
         root,
         expanded,
-        symbolCandidates,
+        symbolCandidates: automaticSemantic ? automaticSymbols : symbolCandidates,
         primarySeeds: primarySeedsLimited,
         index,
         maxSymbols: 3,
@@ -697,7 +711,7 @@ export const smartContext = async ({
     }
   }
 
-  const includeWhy = includeSet.has('semantic');
+  const includeWhy = includeSet.has('semantic') || automaticSemantic;
   const readPlan = allocateReads(expanded, effectiveMaxTokens, resolvedIntent, detailMode);
 
   const context = [];
@@ -707,7 +721,7 @@ export const smartContext = async ({
   const pendingReads = [];
 
   for (const item of readPlan) {
-    const basePayload = buildContextItemPayload(item, index, detailMode, 'index-only', null, { includeWhy });
+    const basePayload = buildContextItemPayload(item, index, detailMode, 'index-only', null, { includeWhy, displayPath });
     const baseTokens = countTokens(JSON.stringify(basePayload));
     if (totalCompressedTokens + baseTokens > effectiveMaxTokens) break;
 
@@ -744,7 +758,7 @@ export const smartContext = async ({
         detailMode,
         pending.item.mode,
         readResult.content,
-        { includeWhy },
+        { includeWhy, displayPath },
       );
       const oldTokens = countTokens(JSON.stringify(existing));
       const newTokens = countTokens(JSON.stringify(enrichedPayload));
@@ -772,7 +786,7 @@ export const smartContext = async ({
         const filtered = filterFoundSymbols(symbolResult.content, symbolCandidates);
         if (filtered) {
           const symbolPayload = {
-            file: topPrimary.rel,
+            file: displayPath(topPrimary.rel),
             role: 'symbolDetail',
             content: filtered,
           };
@@ -782,7 +796,7 @@ export const smartContext = async ({
             totalCompressedTokens += symbolTokens;
 
             if (detailMode === 'minimal') {
-              const existingIdx = context.findIndex((c) => c.file === topPrimary.rel && c.role === 'primary');
+              const existingIdx = context.findIndex((c) => c.file === displayPath(topPrimary.rel) && c.role === 'primary');
               if (existingIdx !== -1) {
                 const existing = context[existingIdx];
                 const signaturesOnly = {
@@ -805,19 +819,19 @@ export const smartContext = async ({
     primaryImports: [],
     tests: [],
     dependents: [],
-    neighbors,
+    neighbors: neighbors.map(displayPath),
   };
 
   for (const [rel, info] of expanded) {
-    if (info.role === 'dependency') graphSummary.primaryImports.push(rel);
-    else if (info.role === 'test') graphSummary.tests.push(rel);
-    else if (info.role === 'dependent') graphSummary.dependents.push(rel);
+    if (info.role === 'dependency') graphSummary.primaryImports.push(displayPath(rel));
+    else if (info.role === 'test') graphSummary.tests.push(displayPath(rel));
+    else if (info.role === 'dependent') graphSummary.dependents.push(displayPath(rel));
   }
 
   const hints = [];
   const excludedNeighbors = neighbors.filter((n) => !expanded.has(n));
   if (excludedNeighbors.length > 0) {
-    hints.push(`${excludedNeighbors.length} neighbor file(s) available: ${excludedNeighbors.slice(0, 3).join(', ')}`);
+    hints.push(`${excludedNeighbors.length} neighbor file(s) available: ${excludedNeighbors.slice(0, 3).map(displayPath).join(', ')}`);
   }
   if (indexFreshness === 'stale') {
     hints.push('Index is stale — run build_index for better results');
@@ -927,12 +941,13 @@ export const smartContext = async ({
   const result = {
     success: true,
     task,
+    ...(scope ? { workspaceScope: scope } : {}),
     intent: resolvedIntent,
     indexFreshness,
     confidence: { indexFreshness, graphCoverage: graphCov },
     context,
     ...(includeSet.has('graph') ? { graph: graphSummary, graphCoverage: graphCov } : {}),
-    ...(semanticSummary ? { semantic: semanticSummary } : {}),
+    ...(semanticSummary ? { semantic: { ...semanticSummary, symbolsResolved: semanticSummary.symbolsResolved?.map(item => item.filePath ? { ...item, filePath: displayPath(item.filePath) } : item) } } : {}),
     stats: {
       filesIncluded,
       filesEvaluated: expanded.size,

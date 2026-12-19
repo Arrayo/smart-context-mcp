@@ -5,6 +5,13 @@ MCP server that reduces AI agent token usage by up to 90% with intelligent conte
 [![npm version](https://img.shields.io/npm/v/smart-context-mcp.svg)](https://www.npmjs.com/package/smart-context-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+## Automatic workspace scoping
+
+When a normal task names an unambiguous nested project (for example, `Fix loadUser in user-service` or `Fix apps/user-service/src/api.ts`), smart_context can select that project and create its own index on demand. Paths returned in context and the graph remain relative to the original workspace. Explicit entry files can also select a project. No recursive project catalog is required. Ambiguous or cross-project tasks, diff and prefetch retain workspace-wide retrieval. A configured DEVCTX_INDEX_DIR also retains workspace-wide retrieval. Scoped graph coverage is limited to that project's indexed files; query the workspace for cross-project dependencies.
+
+Index schema v8 stores raw import specifiers, refreshes derived graph structures once per incremental batch, and automatically rebuilds older indices. Scoped indices are revalidated on a short interval as they are accessed.
+
+
 ## Installation
 
 ### Cursor
@@ -656,7 +663,7 @@ npm run verify
 ## Storage
 
 Data stored in `.devctx/`:
-- `index.json` - Symbol index (`INDEX_VERSION 7`: ADR + ADR sections, richer Python/Go)
+- `index.json` - Symbol index (`INDEX_VERSION 8`: ADR + ADR sections, richer Python/Go)
 - `state.sqlite` - Sessions, metrics, patterns, task handoffs, test failures, explain/read caches, persisted outputs (Node 22+, schema 9)
 - `metrics.jsonl` - Opt-in legacy file, only when `DEVCTX_METRICS_FILE=path.jsonl` is set
 

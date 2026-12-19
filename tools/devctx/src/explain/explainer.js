@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { loadIndex, queryIndex, queryRelated } from '../index.js';
+import { loadIndexForQuery, queryIndex, queryRelated } from '../index.js';
 import { projectRoot } from '../utils/paths.js';
 import { getExplainCache, setExplainCache } from '../storage/sqlite.js';
 import { countTokens } from '../tokenCounter.js';
@@ -96,7 +96,7 @@ export const buildStructuralExplanation = ({
 }) => {
   const lines = content.split('\n');
   const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
-  const resolvedIndex = index ?? loadIndex(root);
+  const resolvedIndex = index ?? loadIndexForQuery(root);
   const meta = lookupSymbolMeta(resolvedIndex, relPath, symbol);
 
   if (!meta) {

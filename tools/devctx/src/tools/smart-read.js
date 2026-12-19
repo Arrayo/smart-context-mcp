@@ -4,7 +4,7 @@ import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { rgPath } from '@vscode/ripgrep';
 import { buildMetrics, persistMetrics } from '../metrics.js';
-import { loadIndex, queryIndex, queryRelated, getGraphCoverage } from '../index.js';
+import { loadIndexForQuery, queryIndex, queryRelated, getGraphCoverage } from '../index.js';
 import { isDockerfile, readTextFile } from '../utils/fs.js';
 import { projectRoot } from '../utils/paths.js';
 import { truncate } from '../utils/text.js';
@@ -95,7 +95,7 @@ const extractRange = (content, startLine, endLine) => {
 
 const lookupIndexLine = (fullPath, symbolName, root = projectRoot) => {
   try {
-    const index = loadIndex(root);
+    const index = loadIndexForQuery(root);
     if (!index) return { line: undefined, used: false };
     const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
     const hits = queryIndex(index, symbolName);
@@ -413,7 +413,7 @@ export const extractTypeReferences = (definitionText, index, relPath) => {
 };
 
 export const buildSymbolContext = async (fullPath, symbolNames, root) => {
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
   const sections = { callers: [], tests: [], types: [] };
   const hints = [];

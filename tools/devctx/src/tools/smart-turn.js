@@ -1,5 +1,6 @@
 import { buildIndexIncremental, persistIndex } from '../index.js';
 import { triggerBackgroundIndexBuild } from '../index-manager.js';
+import { selectWorkspaceScope } from '../workspace-scope.js';
 import { projectRoot } from '../utils/runtime-config.js';
 import {
   autoTrackWorkflow,
@@ -268,8 +269,9 @@ const refreshPromptContext = async (prompt) => {
 
   if (INDEX_REFRESH_STATES.has(result?.indexFreshness ?? '')) {
     try {
-      const { index } = buildIndexIncremental(projectRoot);
-      await persistIndex(index, projectRoot);
+      const root = selectWorkspaceScope({ root: projectRoot, task: prompt });
+      const { index } = buildIndexIncremental(root);
+      await persistIndex(index, root);
       indexRefreshed = true;
       result = await buildContext();
     } catch {
@@ -524,7 +526,7 @@ const startTurn = async ({
   }
 
   if (process.env.DEVCTX_DISABLE_BACKGROUND_TASKS !== 'true') {
-    triggerBackgroundIndexBuild({ root: projectRoot }).catch(() => {});
+    triggerBackgroundIndexBuild({ root: selectWorkspaceScope({ root: projectRoot, task: prompt }) }).catch(() => {});
     runStorageMaintenance().catch(() => {});
   }
 

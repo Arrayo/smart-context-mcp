@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { resolveSafePath } from '../utils/fs.js';
+import { queryIndex } from '../index.js';
 import { createSemanticProvider } from './semantic-provider.js';
 
 const TEST_PATH_RE = /(?:^|[/\\])(?:__tests__|tests?|specs?)[/\\]|(?:\.|\b)(?:test|spec)\.[^.]+$/i;
@@ -36,7 +38,9 @@ export const collectSemanticSymbols = ({
 
 const upsertSemanticFile = (files, rel, next) => {
   if (!rel || !isSourcePath(rel)) return false;
-  const absPath = next.absPath ?? path.join(next.root, rel);
+  if (path.isAbsolute(rel)) return false;
+  let absPath;
+  try { absPath = resolveSafePath(rel, next.root); } catch { return false; }
   const existing = files.get(rel);
 
   if (!existing) {
@@ -114,8 +118,9 @@ export const expandWithSemantic = async ({
     for (const symbol of symbols) {
       if (filesAdded >= maxFiles) break;
 
+      const hits = queryIndex(index, symbol);
       const resolved = typeof provider.resolveSymbol === 'function'
-        ? provider.resolveSymbol({ symbol })
+        ? provider.resolveSymbol({ symbol, ...(hits.length === 1 ? { filePath: hits[0].path } : {}) })
         : null;
 
       if (!resolved?.filePath) {

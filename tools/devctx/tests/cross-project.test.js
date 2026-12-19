@@ -137,10 +137,9 @@ describe('cross-project', () => {
 
     assert.ok(Array.isArray(results));
     
-    if (results.length > 0) {
-      assert.ok(results[0].project);
-      assert.ok(results[0].results);
-    }
+    assert.equal(results.length, 2);
+    assert.deepEqual(results.map(p => p.results[0].file), ['app.js', 'utils.js']);
+    assert.equal(results[1].results[0].absolutePath, path.join(project2Path, 'utils.js'));
   });
 
   it('readAcrossProjects reads files from multiple projects', async () => {

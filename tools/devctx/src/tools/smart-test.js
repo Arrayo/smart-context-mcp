@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { loadIndex, isTestFile, queryRelated } from '../index.js';
+import { loadIndexForQuery, isTestFile, queryRelated } from '../index.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { projectRoot } from '../utils/paths.js';
 import { getChangedFiles } from './smart-context.js';
@@ -106,7 +106,7 @@ const parseFailureFromOutput = (output) => {
 const runAffected = async ({ diff, maxHops, maxFiles }) => {
   const root = projectRoot;
   await ensureIndexReady({ root });
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   if (!index) {
     return { success: false, action: 'affected', error: 'index unavailable; run build_index first' };
   }

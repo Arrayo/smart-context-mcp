@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadIndex } from './index.js';
+import { loadIndexForQuery } from './index.js';
 import { smartSearch } from './tools/smart-search.js';
 import { smartRead } from './tools/smart-read.js';
 import { projectRoot } from './utils/paths.js';
@@ -24,11 +24,12 @@ export const loadCrossProjectConfig = (root = projectRoot) => {
 
 export const discoverRelatedProjects = (root = projectRoot) => {
   const config = loadCrossProjectConfig(root);
-  if (!config?.projects) return [];
+  if (!Array.isArray(config?.projects)) return [];
 
   const projects = [];
 
   for (const project of config.projects) {
+    if (!project || typeof project.path !== 'string' || typeof project.name !== 'string') continue;
     const projectPath = path.isAbsolute(project.path)
       ? project.path
       : path.resolve(root, project.path);
@@ -62,7 +63,7 @@ export const searchAcrossProjects = async (query, options = {}) => {
   const relatedProjects = discoverRelatedProjects(root);
   
   const projectsToSearch = relatedProjects.filter(p => {
-    if (!p.hasIndex) return false;
+    if (process.env.DEVCTX_INDEX_DIR && p.path !== projectRoot) return false;
     if (includeProjects && !includeProjects.includes(p.name)) return false;
     if (excludeProjects && excludeProjects.includes(p.name)) return false;
     return true;
@@ -75,20 +76,23 @@ export const searchAcrossProjects = async (query, options = {}) => {
       const searchResult = await smartSearch({
         query,
         cwd: project.path,
+        _indexRoot: project.path,
+        _returnAllTopFiles: true,
         intent,
-        maxResults: maxResultsPerProject,
+        maxFiles: maxResultsPerProject,
       });
 
-      if (searchResult.results && searchResult.results.length > 0) {
+      if (searchResult.topFiles && searchResult.topFiles.length > 0) {
         results.push({
           project: project.name,
           projectPath: project.path,
           projectType: project.type,
-          matches: searchResult.results.length,
-          results: searchResult.results.map(r => ({
+          matches: searchResult.topFiles.length,
+          results: searchResult.topFiles.map(r => ({
             ...r,
             projectName: project.name,
-            absolutePath: path.join(project.path, r.file),
+            file: path.relative(project.path, r.file).replace(/\\/g, '/'),
+            absolutePath: r.file,
           })),
         });
       }
@@ -150,7 +154,7 @@ export const findSymbolAcrossProjects = async (symbolName, root = projectRoot) =
 
   for (const project of relatedProjects) {
     try {
-      const index = loadIndex(project.path);
+      const index = loadIndexForQuery(project.path);
       if (!index?.files) continue;
 
       for (const [filePath, fileInfo] of Object.entries(index.files)) {
@@ -196,7 +200,7 @@ export const getCrossProjectDependencies = (root = projectRoot) => {
     });
 
     try {
-      const index = loadIndex(project.path);
+      const index = loadIndexForQuery(project.path);
       if (!index?.graph?.edges) continue;
 
       for (const edge of index.graph.edges) {

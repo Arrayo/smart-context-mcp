@@ -1,4 +1,4 @@
-import { loadIndex, queryRelated, isTestFile } from '../index.js';
+import { loadIndexForQuery, queryRelated, isTestFile } from '../index.js';
 import { ensureIndexReady } from '../index-manager.js';
 
 const TEST_PATH_RE = /(?:^|[/\\])(?:__tests__|tests?|specs?)[/\\]|(?:\.|\b)(?:test|spec)\.[^.]+$/i;
@@ -133,7 +133,7 @@ export const analyzeSemanticImpact = async ({
   );
 
   await ensureIndexReady({ root }).catch(() => null);
-  const index = loadIndex(root);
+  const index = loadIndexForQuery(root);
   const transitive = expandTransitive(index, directFiles, {
     maxHops,
     maxFiles: Math.max(maxResults * 2, 30),

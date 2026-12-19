@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import ts from 'typescript';
-import { isBinaryBuffer } from './utils/fs.js';
-import { IGNORED_DIRS } from './config/ignored-paths.js';
+import { isBinaryBuffer, resolveSafePath } from './utils/fs.js';
+import { randomUUID } from 'node:crypto';
+import { IGNORED_DIRS, IGNORED_FILE_NAMES, IGNORED_FILE_PATTERNS } from './config/ignored-paths.js';
 import { getParser } from './parsers/registry.js';
 
-const INDEX_VERSION = 7;
+const INDEX_VERSION = 8;
+const MAX_INDEX_FILE_BYTES = 512 * 1024;
+const ignoredFiles = new Set(IGNORED_FILE_NAMES);
 
 const MAX_SIGNATURE_LEN = 200;
 const MAX_SNIPPET_LEN = 280;
@@ -28,10 +31,9 @@ const trimSnippet = (raw) => {
     : condensed;
 };
 
-const buildSymbolSnippet = (content, line) => {
+const buildSymbolSnippet = (lines, line) => {
   if (!line || line < 1) return undefined;
 
-  const lines = content.split('\n');
   const start = Math.max(0, line - 1);
   const snippetLines = [];
 
@@ -44,11 +46,13 @@ const buildSymbolSnippet = (content, line) => {
   return trimSnippet(snippetLines.join('\n'));
 };
 
-const enrichSymbolsWithSnippets = (content, symbols = []) =>
-  symbols.map((sym) => {
-    const snippet = sym.snippet ?? buildSymbolSnippet(content, sym.line);
+const enrichSymbolsWithSnippets = (content, symbols = []) => {
+  const lines = content.split('\n');
+  return symbols.map((sym) => {
+    const snippet = sym.snippet ?? buildSymbolSnippet(lines, sym.line);
     return snippet ? { ...sym, snippet } : sym;
   });
+};
 
 const resolveIndexPath = (root) => {
   if (process.env.DEVCTX_INDEX_DIR) {
@@ -851,122 +855,92 @@ const inferTestTarget = (testRelPath, knownRelPaths) => {
 // Directory walker
 // ---------------------------------------------------------------------------
 
-const walkForIndex = (dir, files = []) => {
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return files; }
-
-  for (const entry of entries) {
-    if (ignoredDirs.has(entry.name)) continue;
-    const fullPath = path.join(dir, entry.name);
-
-    if (entry.isDirectory()) {
-      walkForIndex(fullPath, files);
-    } else {
-      const ext = path.extname(entry.name).toLowerCase();
-      if (!indexableExtensions.has(ext)) continue;
-      if ((ext === '.md' || ext === '.markdown') && !isIndexableMarkdownFile(fullPath)) continue;
-      files.push(fullPath);
+const walkForIndex = (root) => {
+  const files = [];
+  const pending = [root];
+  while (pending.length) {
+    const dir = pending.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (ignoredDirs.has(entry.name) || ignoredFiles.has(entry.name)
+        || IGNORED_FILE_PATTERNS.some((pattern) => pattern.test(entry.name))) continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        pending.push(fullPath);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!indexableExtensions.has(ext)) continue;
+        if ((ext === '.md' || ext === '.markdown') && !isIndexableMarkdownFile(fullPath)) continue;
+        files.push(fullPath);
+      }
     }
   }
-
-  return files;
+  return files.sort();
 };
 
-// ---------------------------------------------------------------------------
-// Build index
-// ---------------------------------------------------------------------------
+const readIndexEntry = (fullPath, stat = fs.lstatSync(fullPath)) => {
+  if (!stat.isFile() || stat.size > MAX_INDEX_FILE_BYTES) return null;
+  const buffer = fs.readFileSync(fullPath);
+  if (isBinaryBuffer(buffer)) return null;
+  const { symbols, imports, exports } = extractFileInfo(fullPath, buffer.toString('utf8'));
+  if (!symbols.length && !imports.length) return null;
+  return { mtime: Math.floor(stat.mtimeMs), size: stat.size,
+    ctime: stat.ctimeMs, symbols, imports, exports };
+};
 
-export const buildIndex = (root, progress = null) => {
-  const files = walkForIndex(root);
-  const fileEntries = {};
-  const invertedIndex = {};
-  const rawImports = {};
-  const total = files.length;
-  let processed = 0;
-  let lastReportAt = 0;
-
-  if (progress) {
-    progress.report({ phase: 'scanning', total });
-  }
-
-  for (const fullPath of files) {
-    try {
-      const stat = fs.statSync(fullPath);
-      if (stat.size > 512 * 1024) continue;
-
-      const buffer = fs.readFileSync(fullPath);
-      if (isBinaryBuffer(buffer)) continue;
-
-      const content = buffer.toString('utf8');
-      const info = extractFileInfo(fullPath, content);
-      if (info.symbols.length === 0 && info.imports.length === 0) continue;
-
-      const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
-      fileEntries[relPath] = {
-        mtime: Math.floor(stat.mtimeMs),
-        symbols: info.symbols,
-        exports: info.exports,
-      };
-      rawImports[relPath] = info.imports;
-
-      for (const sym of info.symbols) {
-        const key = sym.name.toLowerCase();
-        if (!invertedIndex[key]) invertedIndex[key] = [];
-        const entry = { path: relPath, line: sym.line, kind: sym.kind };
-        if (sym.parent) entry.parent = sym.parent;
-        invertedIndex[key].push(entry);
-      }
-    } catch { /* unreadable */ }
-
-    processed++;
-    
-    // Report progress every 50 files or 5% of total
-    if (progress && (processed - lastReportAt >= 50 || processed - lastReportAt >= total * 0.05)) {
-      const percentage = Math.floor((processed / total) * 100);
-      progress.report({ 
-        phase: 'indexing', 
-        processed, 
-        total, 
-        percentage,
-        files: Object.keys(fileEntries).length,
-        symbols: Object.keys(invertedIndex).length,
-      });
-      lastReportAt = processed;
-    }
-  }
-
-  if (progress) {
-    progress.report({ phase: 'resolving', total: Object.keys(rawImports).length });
-  }
-
-  const knownRelPaths = new Set(Object.keys(fileEntries));
+// Rebuild derived structures once per batch. Keeping import specifiers lets
+// unchanged importers acquire or lose edges when another file is added/deleted.
+export const refreshIndexDerived = (index, root) => {
+  const invertedIndex = Object.create(null);
+  const known = new Set(Object.keys(index.files));
   const edges = [];
-
-  for (const [relPath, specifiers] of Object.entries(rawImports)) {
-    const fileDir = path.resolve(root, path.dirname(relPath));
-    const testFile = isTestFile(relPath);
-
-    for (const spec of specifiers) {
-      const resolved = resolveLocalImport(spec, fileDir, root, knownRelPaths);
-      if (!resolved) continue;
-
-      edges.push({ from: relPath, to: resolved, kind: 'import' });
-      if (testFile) edges.push({ from: relPath, to: resolved, kind: 'testOf' });
+  for (const [relPath, entry] of Object.entries(index.files)) {
+    for (const sym of entry.symbols ?? []) {
+      const key = sym.name.toLowerCase();
+      (invertedIndex[key] ??= []).push({ path: relPath, line: sym.line,
+        kind: sym.kind, ...(sym.parent ? { parent: sym.parent } : {}) });
     }
-
-    if (testFile && !edges.some((e) => e.from === relPath && e.kind === 'testOf')) {
-      const target = inferTestTarget(relPath, knownRelPaths);
+    const test = isTestFile(relPath);
+    const fileDir = path.resolve(root, path.dirname(relPath));
+    const targets = new Set();
+    for (const spec of entry.imports ?? []) {
+      const target = resolveLocalImport(spec, fileDir, root, known);
+      if (!target || targets.has(target)) continue;
+      targets.add(target);
+      edges.push({ from: relPath, to: target, kind: 'import' });
+      if (test) edges.push({ from: relPath, to: target, kind: 'testOf' });
+    }
+    if (test && targets.size === 0) {
+      const target = inferTestTarget(relPath, known);
       if (target) edges.push({ from: relPath, to: target, kind: 'testOf' });
     }
   }
+  index.invertedIndex = invertedIndex;
+  index.graph = { edges };
+  return index;
+};
 
-  return {
-    version: INDEX_VERSION,
-    generatedAt: new Date().toISOString(),
-    files: fileEntries,
-    invertedIndex,
-    graph: { edges },
-  };
+export const buildIndex = (root, progress = null) => {
+  const files = walkForIndex(root);
+  const index = { version: INDEX_VERSION, root: path.resolve(root), generatedAt: new Date().toISOString(), files: Object.create(null) };
+  progress?.report({ phase: 'scanning', total: files.length });
+  let processed = 0;
+  let lastReportAt = 0;
+  for (const fullPath of files) {
+    try {
+      const entry = readIndexEntry(fullPath);
+      if (entry) index.files[path.relative(root, fullPath).replace(/\\/g, '/')] = entry;
+    } catch { /* unreadable */ }
+    processed++;
+    if (progress && (processed - lastReportAt >= 50 || processed - lastReportAt >= files.length * 0.05)) {
+      progress.report({ phase: 'indexing', processed, total: files.length,
+        percentage: Math.floor(processed / files.length * 100), files: Object.keys(index.files).length });
+      lastReportAt = processed;
+    }
+  }
+  progress?.report({ phase: 'resolving', total: Object.keys(index.files).length });
+  return refreshIndexDerived(index, root);
 };
 
 // ---------------------------------------------------------------------------
@@ -982,7 +956,7 @@ const findSymbolForHit = (index, key, hit) => {
 export const queryIndex = (index, symbolName) => {
   if (!index?.invertedIndex) return [];
   const key = symbolName.toLowerCase();
-  const hits = index.invertedIndex[key] ?? [];
+  const hits = Object.hasOwn(index.invertedIndex, key) ? index.invertedIndex[key] : [];
   return hits.map((hit) => {
     const sym = findSymbolForHit(index, key, hit);
     if (!sym) return hit;
@@ -993,21 +967,53 @@ export const queryIndex = (index, symbolName) => {
   });
 };
 
+const querySnapshots = new WeakSet();
+const relatedCache = new WeakMap();
+const buildRelatedLookup = (index) => {
+  const byFile = new Map();
+  const byDir = new Map();
+  const ensure = (file) => {
+    if (!byFile.has(file)) byFile.set(file, { imports: [], importedBy: [], tests: [] });
+    return byFile.get(file);
+  };
+  for (const edge of index.graph?.edges ?? []) {
+    if (edge.kind === 'import') {
+      ensure(edge.from).imports.push(edge.to);
+      ensure(edge.to).importedBy.push(edge.from);
+    } else if (edge.kind === 'testOf') ensure(edge.to).tests.push(edge.from);
+  }
+  for (const file of Object.keys(index.files ?? {})) {
+    const dir = path.dirname(file);
+    if (!byDir.has(dir)) byDir.set(dir, []);
+    byDir.get(dir).push(file);
+  }
+  return { byFile, byDir };
+};
+
 export const queryRelated = (index, relPath) => {
   const result = { imports: [], importedBy: [], tests: [], neighbors: [] };
   if (!index?.graph?.edges) return result;
-
+  if (querySnapshots.has(index)) {
+    let lookup = relatedCache.get(index);
+    if (!lookup) {
+      lookup = buildRelatedLookup(index);
+      relatedCache.set(index, lookup);
+    }
+    const links = lookup.byFile.get(relPath);
+    if (links) {
+      result.imports = [...links.imports];
+      result.importedBy = [...links.importedBy];
+      result.tests = [...links.tests];
+    }
+    result.neighbors = (lookup.byDir.get(path.dirname(relPath)) ?? []).filter((p) => p !== relPath);
+    return result;
+  }
   for (const edge of index.graph.edges) {
     if (edge.from === relPath && edge.kind === 'import') result.imports.push(edge.to);
     if (edge.to === relPath && edge.kind === 'import') result.importedBy.push(edge.from);
     if (edge.to === relPath && edge.kind === 'testOf') result.tests.push(edge.from);
   }
-
-  const dir = path.dirname(relPath);
-  if (index.files) {
-    result.neighbors = Object.keys(index.files).filter((p) => p !== relPath && path.dirname(p) === dir);
-  }
-
+  if (index.files) result.neighbors = Object.keys(index.files).filter((p) => p !== relPath && path.dirname(p) === path.dirname(relPath));
   return result;
 };
 
@@ -1037,215 +1043,122 @@ export const isFileStale = (index, relPath, currentMtimeMs) => {
   return Math.floor(currentMtimeMs) !== entry.mtime;
 };
 
-export const reindexFile = (index, root, relPath) => {
-  const fullPath = path.join(root, relPath);
-
-  if (index.graph?.edges) {
-    index.graph.edges = index.graph.edges.filter((e) => e.from !== relPath);
-  }
-
+export const reindexFile = (index, root, relPath, { deferDerived = false } = {}) => {
   try {
-    const stat = fs.statSync(fullPath);
-    const buffer = fs.readFileSync(fullPath);
-    if (isBinaryBuffer(buffer)) return;
-
-    const content = buffer.toString('utf8');
-    const info = extractFileInfo(fullPath, content);
-
-    const oldSymbols = index.files[relPath]?.symbols ?? [];
-    for (const sym of oldSymbols) {
-      const key = sym.name.toLowerCase();
-      if (index.invertedIndex[key]) {
-        index.invertedIndex[key] = index.invertedIndex[key].filter((e) => e.path !== relPath);
-        if (index.invertedIndex[key].length === 0) delete index.invertedIndex[key];
-      }
-    }
-
-    if (info.symbols.length === 0 && info.imports.length === 0) {
-      delete index.files[relPath];
-      return;
-    }
-
-    index.files[relPath] = {
-      mtime: Math.floor(stat.mtimeMs),
-      symbols: info.symbols,
-      exports: info.exports,
-    };
-
-    for (const sym of info.symbols) {
-      const key = sym.name.toLowerCase();
-      if (!index.invertedIndex[key]) index.invertedIndex[key] = [];
-      const invEntry = { path: relPath, line: sym.line, kind: sym.kind };
-      if (sym.parent) invEntry.parent = sym.parent;
-      index.invertedIndex[key].push(invEntry);
-    }
-
-    if (!index.graph) index.graph = { edges: [] };
-    const knownRelPaths = new Set(Object.keys(index.files));
-    const fileDir = path.resolve(root, path.dirname(relPath));
-    const testFile = isTestFile(relPath);
-
-    for (const spec of info.imports) {
-      const resolved = resolveLocalImport(spec, fileDir, root, knownRelPaths);
-      if (!resolved) continue;
-      index.graph.edges.push({ from: relPath, to: resolved, kind: 'import' });
-      if (testFile) index.graph.edges.push({ from: relPath, to: resolved, kind: 'testOf' });
-    }
-
-    if (testFile && !index.graph.edges.some((e) => e.from === relPath && e.kind === 'testOf')) {
-      const target = inferTestTarget(relPath, knownRelPaths);
-      if (target) index.graph.edges.push({ from: relPath, to: target, kind: 'testOf' });
-    }
+    const fullPath = resolveSafePath(relPath, root);
+    const entry = readIndexEntry(fullPath);
+    if (entry) index.files[relPath] = entry;
+    else delete index.files[relPath];
   } catch {
-    if (index.files[relPath]) {
-      const oldSymbols = index.files[relPath].symbols ?? [];
-      for (const sym of oldSymbols) {
-        const key = sym.name.toLowerCase();
-        if (index.invertedIndex[key]) {
-          index.invertedIndex[key] = index.invertedIndex[key].filter((e) => e.path !== relPath);
-          if (index.invertedIndex[key].length === 0) delete index.invertedIndex[key];
-        }
-      }
-      delete index.files[relPath];
-    }
+    delete index.files[relPath];
   }
+  if (!deferDerived) refreshIndexDerived(index, root);
 };
 
-export const removeFileFromIndex = (index, relPath) => {
-  const oldSymbols = index.files?.[relPath]?.symbols ?? [];
-  for (const sym of oldSymbols) {
-    const key = sym.name.toLowerCase();
-    if (index.invertedIndex?.[key]) {
-      index.invertedIndex[key] = index.invertedIndex[key].filter((e) => e.path !== relPath);
-      if (index.invertedIndex[key].length === 0) delete index.invertedIndex[key];
-    }
-  }
-  if (index.graph?.edges) {
-    index.graph.edges = index.graph.edges.filter((e) => e.from !== relPath && e.to !== relPath);
-  }
+export const removeFileFromIndex = (index, relPath, { deferDerived = false } = {}) => {
   delete index.files[relPath];
+  if (!deferDerived) {
+    // Removing a file cannot introduce edges, so prune derived entries directly.
+    for (const [key, hits] of Object.entries(index.invertedIndex ?? {})) {
+      const remaining = hits.filter((hit) => hit.path !== relPath);
+      if (remaining.length) index.invertedIndex[key] = remaining;
+      else delete index.invertedIndex[key];
+    }
+    if (index.graph?.edges) index.graph.edges = index.graph.edges.filter((edge) => edge.from !== relPath && edge.to !== relPath);
+  }
 };
 
 export const buildIndexIncremental = (root, progress = null) => {
   const existing = loadIndex(root);
   if (!existing) {
-    if (progress) {
-      progress.report({ phase: 'full_rebuild', reason: 'no_existing_index' });
-    }
+    progress?.report({ phase: 'full_rebuild', reason: 'no_existing_index' });
     const index = buildIndex(root, progress);
     const total = Object.keys(index.files).length;
     return { index, stats: { total, reindexed: total, removed: 0, unchanged: 0, fullRebuild: true } };
   }
-
   const diskFiles = walkForIndex(root);
   const diskRelPaths = new Set();
-  const reindexedPaths = [];
+  let reindexed = 0;
+  let removed = 0;
   let unchanged = 0;
-  const total = diskFiles.length;
-  let processed = 0;
-
-  if (progress) {
-    progress.report({ phase: 'scanning', total });
-  }
-
+  progress?.report({ phase: 'scanning', total: diskFiles.length });
   for (const fullPath of diskFiles) {
     try {
-      const stat = fs.statSync(fullPath);
-      if (stat.size > 512 * 1024) continue;
+      const stat = fs.lstatSync(fullPath);
+      if (!stat.isFile() || stat.size > MAX_INDEX_FILE_BYTES) continue;
       const relPath = path.relative(root, fullPath).replace(/\\/g, '/');
       diskRelPaths.add(relPath);
-
-      if (isFileStale(existing, relPath, stat.mtimeMs)) {
-        reindexFile(existing, root, relPath);
-        reindexedPaths.push(relPath);
-      } else {
-        unchanged++;
-      }
+      const old = existing.files[relPath];
+      if (!old || isFileStale(existing, relPath, stat.mtimeMs) || old.size !== stat.size || old.ctime !== stat.ctimeMs) {
+        const entry = readIndexEntry(fullPath, stat);
+        if (entry) existing.files[relPath] = entry;
+        else delete existing.files[relPath];
+        reindexed++;
+      } else unchanged++;
     } catch { /* skip unreadable */ }
-
-    processed++;
-    if (progress && processed % 100 === 0) {
-      const percentage = Math.floor((processed / total) * 100);
-      progress.report({ 
-        phase: 'checking', 
-        processed, 
-        total, 
-        percentage,
-        stale: reindexedPaths.length,
-        unchanged,
-      });
-    }
   }
-
-  const indexedPaths = Object.keys(existing.files);
-  let removed = 0;
-  for (const relPath of indexedPaths) {
+  for (const relPath of Object.keys(existing.files)) {
     if (!diskRelPaths.has(relPath)) {
-      removeFileFromIndex(existing, relPath);
+      delete existing.files[relPath];
       removed++;
     }
   }
-
-  if (reindexedPaths.length > 0) {
-    const knownRelPaths = new Set(Object.keys(existing.files));
-    if (!existing.graph) existing.graph = { edges: [] };
-
-    for (const relPath of reindexedPaths) {
-      existing.graph.edges = existing.graph.edges.filter((e) => e.from !== relPath);
-
-      const entry = existing.files[relPath];
-      if (!entry) continue;
-
-      const fullPath = path.join(root, relPath);
-      try {
-        const content = fs.readFileSync(fullPath, 'utf8');
-        const info = extractFileInfo(fullPath, content);
-        const fileDir = path.resolve(root, path.dirname(relPath));
-        const testFile = isTestFile(relPath);
-
-        for (const spec of info.imports) {
-          const resolved = resolveLocalImport(spec, fileDir, root, knownRelPaths);
-          if (!resolved) continue;
-          existing.graph.edges.push({ from: relPath, to: resolved, kind: 'import' });
-          if (testFile) existing.graph.edges.push({ from: relPath, to: resolved, kind: 'testOf' });
-        }
-
-        if (testFile && !existing.graph.edges.some((e) => e.from === relPath && e.kind === 'testOf')) {
-          const target = inferTestTarget(relPath, knownRelPaths);
-          if (target) existing.graph.edges.push({ from: relPath, to: target, kind: 'testOf' });
-        }
-      } catch { /* skip */ }
-    }
-  }
-
+  if (reindexed || removed) refreshIndexDerived(existing, root);
   existing.generatedAt = new Date().toISOString();
-
-  const finalTotal = Object.keys(existing.files).length;
-  return { index: existing, stats: { total: finalTotal, reindexed: reindexedPaths.length, removed, unchanged, fullRebuild: false } };
+  return { index: existing, stats: { total: Object.keys(existing.files).length, reindexed, removed, unchanged, fullRebuild: false } };
 };
 
 // ---------------------------------------------------------------------------
 // Persistence
 // ---------------------------------------------------------------------------
 
+const indexSnapshots = new Map();
+const MAX_INDEX_SNAPSHOTS = 3;
+const indexIdentity = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+
 export const persistIndex = async (index, root) => {
+  const indexPath = resolveIndexPath(root);
+  const temporary = `${indexPath}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    const indexPath = resolveIndexPath(root);
     await fsp.mkdir(path.dirname(indexPath), { recursive: true });
-    await fsp.writeFile(indexPath, JSON.stringify(index), 'utf8');
+    await fsp.writeFile(temporary, JSON.stringify(index), 'utf8');
+    await fsp.rename(temporary, indexPath);
+    indexSnapshots.delete(indexPath);
+    return true;
   } catch {
-    // best-effort
+    await fsp.unlink(temporary).catch(() => {});
+    return false;
   }
 };
 
 export const loadIndex = (root) => {
   try {
-    const indexPath = resolveIndexPath(root);
-    const raw = fs.readFileSync(indexPath, 'utf8');
-    const index = JSON.parse(raw);
-    if (index.version !== INDEX_VERSION) return null;
+    const index = JSON.parse(fs.readFileSync(resolveIndexPath(root), 'utf8'));
+    return index.version === INDEX_VERSION && (!process.env.DEVCTX_INDEX_DIR || index.root === path.resolve(root)) ? index : null;
+  } catch { return null; }
+};
+
+// Read-only consumers share a bounded snapshot rather than parsing a potentially
+// huge JSON graph on every search, read, and graph expansion. Writers keep loadIndex.
+export const loadIndexForQuery = (root) => {
+  const indexPath = resolveIndexPath(root);
+  try {
+    const identity = indexIdentity(fs.statSync(indexPath));
+    const cached = indexSnapshots.get(indexPath);
+    if (cached?.identity === identity && cached.index.root === path.resolve(root)) {
+      indexSnapshots.delete(indexPath);
+      indexSnapshots.set(indexPath, cached);
+      return cached.index;
+    }
+    const index = loadIndex(root);
+    if (!index) return null;
+    querySnapshots.add(index);
+    indexSnapshots.delete(indexPath);
+    indexSnapshots.set(indexPath, { identity, index });
+    while (indexSnapshots.size > MAX_INDEX_SNAPSHOTS) indexSnapshots.delete(indexSnapshots.keys().next().value);
     return index;
   } catch {
+    indexSnapshots.delete(indexPath);
     return null;
   }
 };
