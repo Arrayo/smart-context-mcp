@@ -1,9 +1,27 @@
 # smart-context-mcp
 
-MCP server that reduces AI agent token usage by up to 90% with intelligent context compression (measured on this project).
+MCP server for code-aware context retrieval, compression, and task checkpointing for AI coding agents.
 
 [![npm version](https://img.shields.io/npm/v/smart-context-mcp.svg)](https://www.npmjs.com/package/smart-context-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
+## Release 2.1.0
+
+Reliability, diagnostics and more trustworthy context retrieval, without new mandatory commands.
+
+- Git review and affected-test analysis validate the commit ref with Git itself (including `HEAD~3`, `HEAD^` and `@`). They compare the selected commit with the current working tree, including untracked files. Missing repositories or invalid refs return errors. `smart_test(action="run")` always runs the current working tree.
+- Review results distinguish no changes, incomplete review and heuristic findings. A heuristic review is not proof of correctness.
+- With no explicit project-root setting, the server uses the nearest Git working-tree root. Explicit configuration is preserved. `smart_doctor` warns when Git is unavailable, when its bounded directory sample sees multiple repositories, or when different installed versions are visible on PATH.
+- `smart_metrics` reports estimated theoretical savings, not actual agent input-token savings. New search events use at most five returned files and twenty matches per file; context events use up to five returned files (up to 128 KiB per file). Historical events retain their original baselines; boundedRetrievalSavings reports new comparable retrieval estimates separately.
+- Planning sessions with no progress are flagged stale after 24 hours; other sessions after 72 hours. The default 30-day retention remains unchanged. Use `smart_summary(action="close")` to archive a session without deleting its history; archived sessions are excluded from implicit resume.
+- Use `smart-context-init --target . --check` to check generated configuration and rules without writes. A nonzero exit indicates missing or changed files. Re-run without `--check` to update them.
+- To enable automatic command-output capture, set `DEVCTX_OUTPUT_STORE=true` in the MCP server environment. Explicit smart_output calls remain available without this setting.
+- Search ranking caps repeated-match influence; import-path search penalizes intermediate barrel files, and minimal context uses remaining budget for the primary symbol when it fits. Import paths are not proof of runtime calls.
+- Dry-run edits report zero actual modifications and expose proposed changes separately.
+- If cross-project configuration is missing, `cross_project` explains how to create `.devctx-projects.json`.
+- Turn startup avoids an implicit broad index refresh; a hard cancellable timeout is not yet implemented.
+
+Node.js 20+ is required (22+ recommended for SQLite). See the [release history](https://github.com/Arrayo/smart-context-mcp/blob/main/CHANGELOG.md) for details.
 
 ## Automatic workspace scoping
 
@@ -63,7 +81,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.0.0 (or later)
+# Should show: smart-context-mcp@2.1.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp
@@ -75,9 +93,12 @@ npm install -g smart-context-mcp
 
 **After updating:** The binary is updated globally, but agent rules (`.cursorrules`, `CLAUDE.md`, `AGENTS.md`) in each project are generated from the installed version and are **not updated automatically**.
 
-Re-run init after each update to get the latest rules:
+Check the generated files for your selected client(s) after each update, then re-run init if needed:
 
 ```bash
+# Check without writing (exit 1 if files need updating)
+smart-context-init --target . --clients cursor --check
+
 # Re-apply rules to a project after updating
 npx smart-context-init --target /path/to/your/project --clients cursor
 # or for all clients
@@ -142,23 +163,13 @@ See [Task Runner Workflows](https://github.com/Arrayo/smart-context-mcp/blob/mai
 
 > "The MCP shines in long, multi-session tasks or when you don't know the codebase. For contained refactors where you already know what to touch, native tools are just as fast or faster. The real value was `smart_read(outline)` for the initial analysis and checkpoints to not lose the thread between sessions."
 
-The 90% token savings are real, but they require the right task type to materialize.
+Compression depends on the task, selected content, baseline and response size. Tool-level estimates do not measure actual agent token consumption.
 
 ---
 
-## 📊 Real Metrics
+## Metrics
 
-**Production use on this project:**
-- ~7M tokens → ~800K tokens (approximately 89% reduction)
-- 1,500+ operations tracked
-- Compression ratios: 3x to 46x
-
-**Workflow savings:**
-- Debugging: ~85-90% reduction
-- Code Review: ~85-90% reduction
-- Refactoring: ~85-90% reduction
-- Testing: ~85-90% reduction
-- Architecture: ~85-90% reduction
+Use `smart_metrics` to inspect estimated compression and usage. Its `boundedRetrievalSavings` field separates newer bounded retrieval estimates from historical baselines. These estimates are not actual agent or billing token savings.
 
 **Real adoption:**
 - Approximately 70-75% of complex tasks use devctx
@@ -169,7 +180,7 @@ The 90% token savings are real, but they require the right task type to material
 
 ## 🚀 How to Invoke the MCP
 
-The MCP doesn't intercept prompts automatically. **You need to tell the agent to use it.**
+The MCP does not intercept prompts. Generated client rules guide tool selection for ordinary task prompts; explicit prompts are optional.
 
 ### Option 1: Use MCP Prompts (Easiest)
 
@@ -268,7 +279,7 @@ Use devctx: smart_turn(start) → smart_context → smart_turn(end)
 - ✅ Agent **chooses** to use devctx tools (not forced)
 - ✅ Rules **guide** the agent (not enforce)
 - ✅ Agent can use built-in tools when appropriate
-- ✅ Token savings: 85-90% on complex tasks
+- ✅ Context compression estimates vary with the task
 - ✅ Reports can show both gross savings and net savings after context overhead
 - ✅ Workflow JSON/reporting now exposes net-metrics coverage, so historical rows without persisted overhead are explicit
 - ✅ `smart_metrics` now exposes measured orchestration-quality signals from `smart_turn` (continuity recovery, blocked-state remediation coverage, context-refresh signals)
@@ -287,46 +298,42 @@ Provides **two key components**:
 
 ### 1. Specialized Tools (22 tools)
 
-| Tool | Purpose | Savings |
-|------|---------|---------|
-| `smart_read` | Read files in outline / signatures / symbol / explain mode | 90% |
-| `smart_read_batch` | Read multiple files in one call | 90% |
-| `smart_search` | Intent-aware code search with ranking and `kinds` filter (incl. ADRs) | 95% |
-| `smart_context` | One-call context builder; `paths: { from, to }` mode traverses the import graph | 85% |
-| `smart_shell` | Safe command execution (TAP / git-log / diff compression) | 94% |
-| `smart_test` | Affected tests via graph + sandboxed runner + persisted `last_failure` | - |
-| `smart_review` | One-call review preflight: diff + callers + tests + heuristic findings | - |
-| `smart_code` | Semantic navigation by symbol name: definition / references / implementations / diagnostics / impact / dry-run rename | - |
-| `smart_output` | Persistent output store (shell / test / build / lint / diff): search, excerpt, summary without rerunning | - |
-| `build_index` | Symbol index builder (incremental) | - |
-| `warm_cache` | File preloading (5x faster cold start) | - |
-| `git_blame` | Function-level code attribution | - |
-| `cross_project` | Multi-project context | - |
-| `smart_summary` | Task checkpoint management with rolling window | 98% |
-| `smart_status` | Quick session / project state inspection | - |
-| `smart_doctor` | Health checks for storage, index, hooks | - |
-| `smart_edit` | Targeted symbol-aware edits | - |
-| `smart_turn` | Turn boundary + `nextActions[]` machine-readable plan | - |
-| `smart_resume` | Lightweight alias for `smart_turn(phase: 'start', verbosity: 'minimal')` | - |
-| `smart_metrics` | Token usage inspection | - |
-| `smart_playbook` | Declarative workflows: composes `smart_*` tools in one call (preflight-merge, debug-flake, refactor-safe, doc-sync, ramp-up) | - |
-| `global_memory` | Cross-project memory in `~/.devctx/global.db` (opt-in, scrubbed for secrets, semantic recall) | - |
+| Tool | Purpose |
+|------|---------|
+| `smart_read` | Read files in outline / signatures / symbol / explain mode |
+| `smart_read_batch` | Read multiple files in one call |
+| `smart_search` | Intent-aware code search with ranking and `kinds` filter (incl. ADRs) |
+| `smart_context` | One-call context builder; `paths: { from, to }` mode traverses the import graph |
+| `smart_shell` | Safe command execution (TAP / git-log / diff compression) |
+| `smart_test` | Affected tests via graph + sandboxed runner + persisted `last_failure` |
+| `smart_review` | One-call review preflight: diff + callers + tests + heuristic findings |
+| `smart_code` | Semantic navigation by symbol name: definition / references / implementations / diagnostics / impact / dry-run rename |
+| `smart_output` | Persistent output store (shell / test / build / lint / diff): search, excerpt, summary without rerunning |
+| `build_index` | Symbol index builder (incremental) |
+| `warm_cache` | File preloading |
+| `git_blame` | Function-level code attribution |
+| `cross_project` | Multi-project context |
+| `smart_summary` | Task checkpoint management with rolling window |
+| `smart_status` | Quick session / project state inspection |
+| `smart_doctor` | Health checks for storage, index, hooks |
+| `smart_edit` | Targeted symbol-aware edits |
+| `smart_turn` | Turn boundary + `nextActions[]` machine-readable plan |
+| `smart_resume` | Lightweight alias for `smart_turn(phase: 'start', verbosity: 'minimal')` |
+| `smart_metrics` | Token usage inspection |
+| `smart_playbook` | Declarative workflows: composes `smart_*` tools in one call (preflight-merge, debug-flake, refactor-safe, doc-sync, ramp-up) |
+| `global_memory` | Cross-project memory in `~/.devctx/global.db` (opt-in, scrubbed for secrets, semantic recall) |
 
 ### 2. Agent Rules (Task-Specific Guidance)
 
 Installation generates rules that teach agents optimal workflows:
 
-**Debugging:** `smart_search(intent=debug)` → `smart_read(symbol)` → fix (90% savings)  
-**Code Review:** `smart_context(diff=true)` → `smart_read(signatures)` → review (87% savings)  
-**Refactoring:** `smart_context(entryFile)` → `smart_read(signatures)` → refactor (89% savings)  
-**Testing:** `smart_search(intent=tests)` → `smart_read(symbol)` → write test (90% savings)  
-**Architecture:** `smart_context(detail=minimal)` → `smart_read(signatures)` → analyze (90% savings)
+- **Debugging:** `smart_search(intent=debug)` → `smart_read(symbol)` → fix
+- **Code Review:** `smart_context(diff=true)` → `smart_read(signatures)` → review
+- **Refactoring:** `smart_context(entryFile)` → `smart_read(signatures)` → refactor
+- **Testing:** `smart_search(intent=tests)` → `smart_read(symbol)` → write test
+- **Architecture:** `smart_context(detail=minimal)` → `smart_read(signatures)` → analyze
 
 **Key insight:** The value isn't just in the tools—it's in teaching agents **when** and **how** to use them.
-
-## Real Metrics
-
-Production usage: **14.5M tokens → 1.6M tokens** (89.87% reduction)
 
 ## Verify It's Working
 
@@ -348,14 +355,14 @@ You'll see at the end of agent responses:
 - **smart_read**: 3 calls | ~45.0K tokens saved (file1.js, file2.js, file3.js)
 - **smart_search**: 1 call | ~12.0K tokens saved (query)
 
-**Total saved:** ~57.0K tokens
+**Total estimated theoretical savings:** ~57.0K tokens
 
 *To disable this message: `export DEVCTX_SHOW_USAGE=false`*
 ```
 
 **Why this is useful:**
 - ✅ Verify agent is following rules
-- ✅ See token savings in real-time
+- ✅ See estimated compression in real time
 - ✅ Debug adoption issues instantly
 - ✅ Validate forcing prompts worked
 

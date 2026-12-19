@@ -1,21 +1,21 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Arrayo/smart-context-mcp",
-  "description": "Reduces AI agent token usage by 90% via context compression and task checkpoint persistence.",
+  "description": "Code-aware context retrieval, compression, and task checkpointing for AI coding agents.",
   "repository": {
     "url": "https://github.com/Arrayo/smart-context-mcp",
     "source": "github"
   },
-  "version": "2.0.0",
+  "version": "2.1.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "smart-context-mcp",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "transport": {
         "type": "stdio"
       },
-      "installationInstructions": "npm install -g smart-context-mcp && npx smart-context-init --target . --clients cursor"
+      "installationInstructions": "npm install -g smart-context-mcp && npx smart-context-init --target . --clients all"
     }
   ]
 }
