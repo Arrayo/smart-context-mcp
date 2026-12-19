@@ -8,6 +8,7 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveGitRef } from './utils/git.js';
 
 const execFile = promisify(execFileCallback);
 
@@ -18,21 +19,22 @@ const execFile = promisify(execFileCallback);
  * @param {string} root - Project root
  * @returns {Promise<Array>} Array of { file, additions, deletions, changeType }
  */
-export const getDetailedDiff = async (ref, root) => {
+export const getDetailedDiff = async (ref, root, { strict = false } = {}) => {
   try {
-    const { stdout } = await execFile('git', ['diff', '--numstat', ref], {
+    const { stdout } = await execFile('git', ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', '--relative', '--no-renames', await resolveGitRef(ref, root), '--'], {
       cwd: root,
       timeout: 10000,
     });
 
     const changes = [];
-    for (const line of stdout.split('\n')) {
+    for (const line of stdout.split('\0')) {
       if (!line.trim()) continue;
 
       const parts = line.split('\t');
       if (parts.length < 3) continue;
 
-      const [additions, deletions, file] = parts;
+      const [additions, deletions, ...fileParts] = parts;
+      const file = fileParts.join('\t');
       
       const adds = additions === '-' ? 0 : parseInt(additions, 10);
       const dels = deletions === '-' ? 0 : parseInt(deletions, 10);
@@ -48,6 +50,7 @@ export const getDetailedDiff = async (ref, root) => {
 
     return changes;
   } catch (err) {
+    if (strict) throw err;
     return [];
   }
 };
@@ -258,7 +261,7 @@ export const generateDiffSummary = (changes) => {
  */
 export const getChangedSymbols = async (ref, file, root) => {
   try {
-    const { stdout } = await execFile('git', ['diff', '-U0', ref, '--', file], {
+    const { stdout } = await execFile('git', ['--literal-pathspecs', 'diff', '-U0', '--no-ext-diff', '--no-textconv', await resolveGitRef(ref, root), '--', file], {
       cwd: root,
       timeout: 5000,
     });

@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0] - Unreleased
+
+- Fail explicitly outside Git or for invalid refs; honor affected-test refs, report incomplete reviews and distinguish changed files from dry-run proposals.
+- Discover the closest Git root automatically when no explicit root is configured; diagnose missing Git, sampled nested repositories and duplicate versions visible on PATH.
+- Use bounded, clearly labelled theoretical retrieval estimates for search and context while retaining historical baselines separately.
+- Improve ranking, barrel-aware import paths, minimal context and mutation explanations.
+- Archive sessions with `smart_summary(action="close")`; use shorter stale thresholds without changing retention.
+- Add read-only client configuration checks with `smart-context-init --check`; explain missing cross-project configuration and opt-in output capture.
+- Avoid broad implicit index refresh at turn startup. A hard cancellable timeout remains outstanding.
+- Align GitHub/npm documentation and registry metadata; include conditional Cursor workflow profiles in the npm package.
+
 ## [2.0.0] - 2026-12-19
 
 Major quality and scalability milestone with no additional direct runtime dependencies or mandatory user commands.
@@ -23,7 +34,7 @@ Major quality and scalability milestone with no additional direct runtime depend
 ### Verification
 
 - 966/966 tests passed locally on Node 24, with no failures or skips.
-- GitHub CI passed on Node 18, 20 and 22; the strict retrieval/context corpus passed 26/26, and the 11-scenario orchestration release gate passed.
+- GitHub CI passed on Node 20, 22 and 24; the strict retrieval/context corpus passed 26/26, and the 11-scenario orchestration release gate passed.
 - Introduce strict retrieval and synthetic 15,000-project scalability gates into CI. An additional synthetic end-to-end local test with 30,000 source files retrieved only the intended project and dependency without creating a global index. Results are fixture-specific.
 
 ## [1.21.0] - 2026-09-18

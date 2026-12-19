@@ -512,7 +512,7 @@ const scoreGroup = (group, query, intent) => {
   const sampleText = group.matches.slice(0, 5).map((match) => match.content.toLowerCase()).join(' ');
   const pathSegments = lowerFilePath.split(/[\\/._-]+/).filter(Boolean);
   const breakdown = {
-    matchCountBoost: Math.min(group.count, 12) * 6,
+    matchCountBoost: Math.min(24, Math.round(6 * Math.log2(1 + group.count))),
     fileNameBoost: 0,
     pathSegmentBoost: 0,
     srcBoost: 0,
@@ -1076,7 +1076,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   const manifestCandidates = resolvedMode !== 'needle' && !normalizedKinds?.length && dedupedMatches.length === 0
     ? dependencyManifestCandidates(root, query).slice(0, effectiveMaxFiles)
     : [];
-  const rawText = dedupedMatches.map(formatMatch).join('\n');
+  const rawText = cappedGroups.slice(0, 5).flatMap(group => group.matches.slice(0, 20)).map(formatMatch).join('\n');
   const baseCompactText = truncate(
     buildCompactResult(cappedGroups, dedupedMatches.length, query, root, searchMode, provenance, groups.length, resolvedMode, suggestions),
     5000,
@@ -1087,38 +1087,12 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   if (validBudget && countTokens(compressedText) > validBudget) {
     compressedText = truncateByTokens(compressedText, validBudget);
   }
-  const metrics = buildMetrics({
-    tool: 'smart_search',
-    target: `${root} :: ${query}`,
-    rawText,
-    compressedText,
-  });
-
-  await persistMetrics(metrics);
-  
-  recordToolUsage({
-    tool: 'smart_search',
-    savedTokens: metrics.savedTokens,
-    target: query,
-  });
-  recordDevctxOperation();
-
   let retrievalConfidence = 'high';
   if (dedupedMatches.length === 0) retrievalConfidence = manifestCandidates.length ? 'low' : 'none';
   else if (searchMode === 'terms') retrievalConfidence = 'low';
   else if (searchMode === 'regex') retrievalConfidence = 'medium';
   else if (usedFallback) retrievalConfidence = provenance?.skippedItemsTotal > 0 ? 'low' : 'medium';
   else if (provenance?.skippedItemsTotal > 0) retrievalConfidence = 'low';
-
-  if (progress) {
-    progress.complete({
-      query,
-      matches: dedupedMatches.length,
-      files: groups.length,
-      savedTokens: metrics.savedTokens,
-      savingsPct: metrics.savingsPct,
-    });
-  }
 
   let result = {
     query,
@@ -1187,6 +1161,27 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
 
   const budgetedResult = applyResponseBudget(result, validBudget);
   result = budgetedResult.response;
+
+  const metrics = buildMetrics({
+    tool: 'smart_search',
+    target: `${root} :: ${query}`,
+    rawText,
+    compressedText: JSON.stringify(result),
+  });
+  await persistMetrics({ ...metrics, metadata: { baseline: 'top-5-files-up-to-20-matches', theoretical: true } });
+  recordToolUsage({ tool: 'smart_search', savedTokens: metrics.savedTokens, target: query });
+  recordDevctxOperation();
+
+  if (progress) {
+    progress.complete({
+      query,
+      matches: dedupedMatches.length,
+      files: groups.length,
+      savedTokens: metrics.savedTokens,
+      savingsPct: metrics.savingsPct,
+    });
+  }
+
 
   if (isGlobalMemoryEnabled() && Array.isArray(droppedNoiseHints) && droppedNoiseHints.length > 0) {
     for (const hintKey of droppedNoiseHints) {

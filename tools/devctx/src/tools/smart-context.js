@@ -10,6 +10,7 @@ import { selectWorkspaceScope } from '../workspace-scope.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { buildPathsResult } from '../graph-paths.js';
 import { projectRoot } from '../utils/paths.js';
+import { resolveGitRef } from '../utils/git.js';
 import { resolveSafePath } from '../utils/fs.js';
 import { countTokens } from '../tokenCounter.js';
 import { consumeTokenBudget, normalizeTokenBudget, resolveTokenBudgetWindow } from '../utils/task-budget.js';
@@ -268,7 +269,8 @@ const hasStrongIndexSignal = (payload) =>
   (payload.symbolPreviews?.length ?? 0) > 0 || (payload.symbolSignatures?.length ?? 0) > 0;
 
 const shouldReadContentForItem = (item, payload, detailMode, includeSet, intent) => {
-  if (!includeSet.has('content') || detailMode === 'minimal') return false;
+  if (!includeSet.has('content')) return false;
+  if (detailMode === 'minimal') return item.role === 'primary' && !hasStrongIndexSignal(payload);
   if (detailMode === 'deep') return true;
 
   const strongIndexSignal = hasStrongIndexSignal(payload);
@@ -289,55 +291,24 @@ const shouldReadContentForItem = (item, payload, detailMode, includeSet, intent)
   return false;
 };
 
-const BLOCKED_REF_RE = /[|&;<>`\n\r$(){}]/;
-
 export const getChangedFiles = async (diff, root) => {
-  const ref = diff === true ? 'HEAD' : String(diff);
-
-  if (BLOCKED_REF_RE.test(ref)) {
-    return { ref, files: [], skippedDeleted: 0, error: 'Invalid ref: contains shell metacharacters' };
-  }
-
+  const ref = diff === true ? 'HEAD' : diff;
   try {
-    const { stdout } = await execFile('git', ['diff', '--name-only', ref], {
-      cwd: root,
-      timeout: 10000,
-    });
-
-    const allPaths = stdout.split('\n').map((l) => l.trim()).filter(Boolean);
-
-    if (ref === 'HEAD') {
-      try {
-        const { stdout: untrackedOut } = await execFile(
-          'git', ['ls-files', '--others', '--exclude-standard'],
-          { cwd: root, timeout: 10000 },
-        );
-        const pathSet = new Set(allPaths);
-        for (const u of untrackedOut.split('\n').map((l) => l.trim()).filter(Boolean)) {
-          if (!pathSet.has(u)) {
-            allPaths.push(u);
-            pathSet.add(u);
-          }
-        }
-      } catch { /* ignore — untracked listing is best-effort */ }
-    }
-
-    let skippedDeleted = 0;
+    const resolvedRef = await resolveGitRef(ref, root);
+    const options = { cwd: root, timeout: 10000, maxBuffer: 8 * 1024 * 1024 };
+    const { stdout } = await execFile('git', ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', '--relative', '--no-renames', resolvedRef, '--'], options);
+    const { stdout: untrackedOut } = await execFile('git', ['ls-files', '-z', '--others', '--exclude-standard', '--', '.'], options);
+    const untracked = untrackedOut.split('\0').filter(rel => rel && !rel.startsWith('.devctx/'));
+    const allPaths = [...new Set([...stdout.split('\0').filter(Boolean), ...untracked])];
     const files = [];
-
+    const deleted = [];
     for (const rel of allPaths) {
-      const abs = path.join(root, rel);
-      if (fs.existsSync(abs)) {
-        files.push(rel);
-      } else {
-        skippedDeleted++;
-      }
+      if (fs.existsSync(path.join(root, rel))) files.push(rel);
+      else deleted.push(rel);
     }
-
-    return { ref, files, skippedDeleted };
+    return { ref, resolvedRef, files, untracked, deleted, skippedDeleted: deleted.length };
   } catch (err) {
-    const msg = err.stderr?.trim() || err.message || 'git diff failed';
-    return { ref, files: [], skippedDeleted: 0, error: msg };
+    return { ref, files: [], skippedDeleted: 0, error: err.message || 'git diff failed' };
   }
 };
 
@@ -478,10 +449,11 @@ export const smartContext = async ({
 
   if (diff) {
     const changed = await getChangedFiles(diff, root);
+    if (changed.error) return { success: false, error: changed.error, ref: changed.ref };
     
     await ensureIndexReady({ root });
     
-    const detailedChanges = await getDetailedDiff(changed.ref, root);
+    const detailedChanges = await getDetailedDiff(changed.resolvedRef, root);
     const index = loadIndexForQuery(root);
     const prioritized = analyzeChangeImpact(detailedChanges, index);
     const expandedFiles = expandChangedContext(changed.files, index, 10);
@@ -723,7 +695,7 @@ export const smartContext = async ({
   for (const item of readPlan) {
     const basePayload = buildContextItemPayload(item, index, detailMode, 'index-only', null, { includeWhy, displayPath });
     const baseTokens = countTokens(JSON.stringify(basePayload));
-    if (totalCompressedTokens + baseTokens > effectiveMaxTokens) break;
+    if (totalCompressedTokens + baseTokens > effectiveMaxTokens) continue;
 
     const contextIndex = context.length;
     context.push(basePayload);
@@ -773,17 +745,22 @@ export const smartContext = async ({
     }
   }
 
-  if (includeSet.has('symbolDetail') && symbolCandidates.length > 0 && readPlan.length > 0) {
-    const topPrimary = readPlan.find((p) => p.role === 'primary');
+  if (includeSet.has('symbolDetail') && readPlan.length > 0) {
+    const topPrimary = readPlan.find(p => p.role === 'primary' && getFileSymbolEntries(index, p.rel).some(s => symbolCandidates.includes(s.name)))
+      ?? readPlan.find(p => p.role === 'primary');
     if (topPrimary) {
+      const requestedSymbols = symbolCandidates.length ? symbolCandidates.slice(0, 3) : detailMode === 'minimal'
+        ? (topPrimary.matchedSymbols?.length ? topPrimary.matchedSymbols.slice(0, 1) : getFileSymbolEntries(index, topPrimary.rel).slice(0, 1).map(s => s.name))
+        : [];
       try {
+        if (!requestedSymbols.length) throw new Error('No primary symbol candidate');
         const symbolResult = await smartRead({
           filePath: topPrimary.absPath,
           mode: 'symbol',
-          symbol: symbolCandidates.slice(0, 3),
+          symbol: requestedSymbols,
         });
 
-        const filtered = filterFoundSymbols(symbolResult.content, symbolCandidates);
+        const filtered = filterFoundSymbols(symbolResult.content ?? '', requestedSymbols);
         if (filtered) {
           const symbolPayload = {
             file: displayPath(topPrimary.rel),
@@ -854,8 +831,21 @@ export const smartContext = async ({
     }
   }
 
+  // Estimate a bounded alternative: read at most the first five returned files.
+  // Never count files merely considered by the ranker or repeatedly count a symbol.
+  totalRawTokens = 0;
+  for (const file of [...new Set(context.map(item => item.file))].slice(0, 5)) {
+    try {
+      const absolute = resolveSafePath(file, projectRoot);
+      const stat = fs.statSync(absolute);
+      if (!stat.isFile() || stat.size > 128 * 1024) continue;
+      const text = fs.readFileSync(absolute, 'utf8');
+      if (!text.includes('\0')) totalRawTokens += countTokens(text);
+    } catch { /* unreadable files do not contribute to the estimate */ }
+  }
+
   const savingsPct = totalRawTokens > 0
-    ? Math.round(((totalRawTokens - totalCompressedTokens) / totalRawTokens) * 100)
+    ? Math.round((Math.max(0, totalRawTokens - totalCompressedTokens) / totalRawTokens) * 100)
     : 0;
 
   const contentTokens = countTokens(context.map((c) => c.content).join('\n'));
@@ -869,6 +859,7 @@ export const smartContext = async ({
     tool: 'smart_context',
     target: `${root} :: ${task}`,
     rawTokens: totalRawTokens,
+    metadata: { baseline: 'top-5-returned-files-up-to-128KiB', theoretical: true },
     compressedTokens: totalCompressedTokens,
     savedTokens,
     savingsPct,
@@ -953,7 +944,9 @@ export const smartContext = async ({
       filesEvaluated: expanded.size,
       detailMode,
       maxTokens: effectiveMaxTokens,
-      totalTokens: countTokens(context.map((c) => c.content || '').join('')),
+      totalTokens: countTokens(JSON.stringify(context)),
+      estimatedBaselineTokens: totalRawTokens,
+      savingsInterpretation: 'Theoretical upper bound against up to five returned files, not measured agent savings.',
       ...(prefetchResult ? {
         prefetch: {
           enabled: true,

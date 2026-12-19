@@ -172,6 +172,16 @@ const readSqliteMetricsEntries = async ({ tool, sessionId, window }) => {
   }, safety.shouldBlock ? { filePath: resolved.storagePath } : undefined);
 };
 
+const summarizeBoundedBaselines = (entries) => {
+  const relevant = entries.filter(entry => ['smart_search', 'smart_context'].includes(entry.tool));
+  const bounded = relevant.filter(entry => entry.metadata?.theoretical === true && entry.metadata?.baseline?.startsWith('top-5-'));
+  return {
+    entryCount: bounded.length,
+    legacyEntryCount: relevant.length - bounded.length,
+    summary: aggregateMetrics(bounded),
+  };
+};
+
 export const smartMetrics = async ({
   file,
   tool,
@@ -203,7 +213,9 @@ export const smartMetrics = async ({
         latest,
       },
       invalidLines,
+      savingsInterpretation: "Estimated upper bound versus tool-specific baselines, not measured agent savings. Older events may use broader baselines.",
       summary: aggregateMetrics(filteredEntries),
+      boundedRetrievalSavings: summarizeBoundedBaselines(filteredEntries),
       adoption,
       productQuality: analyzeProductQuality(filteredEntries),
       latestEntries: buildLatestEntries(filteredEntries, latest),
@@ -261,7 +273,9 @@ export const smartMetrics = async ({
       latest,
     },
     invalidLines,
+    savingsInterpretation: "Estimated upper bound versus tool-specific baselines, not measured agent savings. Older events may use broader baselines.",
     summary: aggregateMetrics(entries),
+    boundedRetrievalSavings: summarizeBoundedBaselines(entries),
     adoption,
     productQuality: analyzeProductQuality(entries),
     latestEntries: buildLatestEntries(entries, latest),

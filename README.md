@@ -1,6 +1,6 @@
 # smart-context-mcp
 
-MCP server that reduces AI agent token usage by up to 90% through intelligent context compression (measured on this project).
+MCP server for code-aware context retrieval, compression, and task checkpointing for AI coding agents.
 
 <p align="center">
   <a href="https://www.npmjs.com/package/smart-context-mcp">
@@ -17,6 +17,24 @@ MCP server that reduces AI agent token usage by up to 90% through intelligent co
   </a>
 </p>
 
+## Release 2.1.0
+
+Reliability, diagnostics and more trustworthy context retrieval, without new mandatory commands.
+
+- Git review and affected-test analysis validate the commit ref with Git itself (including `HEAD~3`, `HEAD^` and `@`). They compare the selected commit with the current working tree, including untracked files. Missing repositories or invalid refs return errors. `smart_test(action="run")` always runs the current working tree.
+- Review results distinguish no changes, incomplete review and heuristic findings. A heuristic review is not proof of correctness.
+- With no explicit project-root setting, the server uses the nearest Git working-tree root. Explicit configuration is preserved. `smart_doctor` warns when Git is unavailable, when its bounded directory sample sees multiple repositories, or when different installed versions are visible on PATH.
+- `smart_metrics` reports estimated theoretical savings, not actual agent input-token savings. New search events use at most five returned files and twenty matches per file; context events use up to five returned files (up to 128 KiB per file). Historical events retain their original baselines; boundedRetrievalSavings reports new comparable retrieval estimates separately.
+- Planning sessions with no progress are flagged stale after 24 hours; other sessions after 72 hours. The default 30-day retention remains unchanged. Use `smart_summary(action="close")` to archive a session without deleting its history; archived sessions are excluded from implicit resume.
+- Use `smart-context-init --target . --check` to check generated configuration and rules without writes. A nonzero exit indicates missing or changed files. Re-run without `--check` to update them.
+- To enable automatic command-output capture, set `DEVCTX_OUTPUT_STORE=true` in the MCP server environment. Explicit smart_output calls remain available without this setting.
+- Search ranking caps repeated-match influence; import-path search penalizes intermediate barrel files, and minimal context uses remaining budget for the primary symbol when it fits. Import paths are not proof of runtime calls.
+- Dry-run edits report zero actual modifications and expose proposed changes separately.
+- If cross-project configuration is missing, `cross_project` explains how to create `.devctx-projects.json`.
+- Turn startup avoids an implicit broad index refresh; a hard cancellable timeout is not yet implemented.
+
+Node.js 20+ is required (22+ recommended for SQLite). See the [release history](https://github.com/Arrayo/smart-context-mcp/blob/main/CHANGELOG.md) for details.
+
 ## Automatic workspace scoping
 
 When a normal task names an unambiguous nested project (for example, `Fix loadUser in user-service` or `Fix apps/user-service/src/api.ts`), smart_context can select that project and create its own index on demand. Paths returned in context and the graph remain relative to the original workspace. Explicit entry files can also select a project. No recursive project catalog is required. Ambiguous or cross-project tasks, diff and prefetch retain workspace-wide retrieval. A configured DEVCTX_INDEX_DIR also retains workspace-wide retrieval. Scoped graph coverage is limited to that project's indexed files; query the workspace for cross-project dependencies.
@@ -28,18 +46,10 @@ Index schema v8 stores raw import specifiers, refreshes derived graph structures
 
 An MCP (Model Context Protocol) server that provides specialized tools for reading, searching, and managing code context efficiently. Instead of loading full files or returning massive search results, it compresses information while preserving what matters for the task.
 
-**Real metrics from production use:**
-- ~7M tokens → ~800K tokens (approximately 89% reduction)
-- 1,500+ operations tracked across development
-- Compression ratios: 3x to 46x depending on tool
-- Context overhead is tracked separately so reports can show gross and net savings
-
-**Workflow-level savings:**
-- Debugging: ~85-90% token reduction
-- Code Review: ~85-90% token reduction
-- Refactoring: ~85-90% token reduction
-- Testing: ~85-90% token reduction
-- Architecture: ~85-90% token reduction
+**Interpreting metrics:**
+- Tool-level savings are estimated compression against a comparison baseline, not actual agent usage or billing.
+- Use `smart_metrics.boundedRetrievalSavings` for the newer bounded search/context estimates; historical rows use earlier baselines.
+- Context overhead is tracked separately for gross and net estimates.
 
 **Real adoption in non-trivial tasks:**
 - Approximately 70-75% of complex tasks use devctx tools
@@ -48,13 +58,13 @@ An MCP (Model Context Protocol) server that provides specialized tools for readi
 
 See [Workflow Metrics](./docs/workflow-metrics.md) and [Adoption Metrics](./docs/adoption-metrics-design.md) for details.
 
-## Latest Release: `2.0.0`
+### Highlights from `2.0.0`
 
 - Automatic scope selection for unambiguous nested projects, preserving workspace-relative paths.
 - Incremental index schema v8, bounded index caching, batched dependency graph updates, and corrected cross-project retrieval.
 - Automatic semantic expansion for explicit, unambiguous JS/TS relationship queries when within size and token limits.
 - Improved Spanish task routing, read-cache identity, budget handling, and dependency-manifest discovery.
-- Quality gates: 966 local tests passed; the Node 18/20/22 CI matrix, 26-task fixed retrieval/context corpus, and synthetic 15,000-project workspace gate passed.
+- Quality gates: 966 local tests passed; the Node 20/22/24 CI matrix, 26-task fixed retrieval/context corpus, and synthetic 15,000-project workspace gate passed.
 - Existing indexes rebuild automatically; no new mandatory tool parameters. Node.js 20+ is required following the security dependency update (22+ recommended for SQLite).
 
 See [CHANGELOG.md](./CHANGELOG.md) for details. Scale and retrieval results are measured on synthetic fixtures, not a universal performance guarantee.
@@ -97,8 +107,6 @@ Five-step quality jump executed as sequential commits with full dogfooding. MCP 
 - **Local semantic re-rank on `smart_search`.** Opt-in `semantic: true` (with `semanticLimit`) returns a `semantic: { embedder, symbols[], files[] }` block ranked by hashing/TF-IDF embeddings (256-dim, FNV-1a buckets, L2-normalized, cosine similarity, <5ms). Default behavior unchanged. Pluggable embedder interface (`id`, `dimensions`, `embed`, `similarity`) ready to swap in ONNX/transformers without touching callers.
 - **`global_memory` (new tool, opt-in).** Cross-project memory persisted to `~/.devctx/global.db` (override via `DEVCTX_GLOBAL_DB`, gated by `DEVCTX_GLOBAL_MEMORY=true`). Stores canonical decisions, recurring patterns, playbook drafts, and notes across repos. Content scrubbed for likely API keys / bearer tokens / JWT / PEM private keys / AWS / OpenAI / GitHub / Slack / Google API / DB URLs / emails / home paths before persistence. Project paths stored as FNV-1a hash, not raw path. Recall uses the local hashing/TF-IDF embedder for semantic ranking.
 
-See [CHANGELOG.md](./CHANGELOG.md) for the full v1.21.0 + v1.20.0 entries.
-
 See [CHANGELOG.md](./CHANGELOG.md) for full release history.
 
 ## When to Use (and When Not To)
@@ -120,7 +128,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for full release history.
 
 > "The MCP shines in long, multi-session tasks or when you don't know the codebase. For contained refactors where you already know what to touch, native tools are just as fast or faster. The real value was `smart_read(outline)` for the initial analysis and checkpoints to not lose the thread between sessions."
 
-The 90% token savings are real, but they require the right task type to materialize.
+Compression depends on the task, selected content, baseline and response size. Tool-level estimates do not measure actual agent token consumption.
 
 ---
 
@@ -235,7 +243,7 @@ Use devctx: smart_turn(start) → smart_context → smart_turn(end)
 
 ## 🚀 How to Invoke the MCP
 
-**Key point:** The MCP doesn't intercept prompts automatically. You need to tell the agent to use it.
+**Key point:** The MCP does not intercept prompts. Generated client rules guide the agent to select tools from ordinary task prompts; explicit prompts are optional.
 
 ### 1️⃣ Use MCP Prompts (Easiest - Cursor only)
 
@@ -329,7 +337,7 @@ Run build_index, then use smart_turn(start) to begin this task.
 **With index:**
 - ✅ `smart_search` ranks by relevance
 - ✅ `smart_context` includes related files
-- ✅ 90% token savings enabled
+- ✅ Reduced retrieval payloads when appropriate
 
 **When to rebuild:**
 - ✅ First time in project
@@ -485,13 +493,13 @@ This MCP **does not intercept** your prompts magically. Here's what actually hap
 **Best case scenario:**
 - Agent follows rules consistently
 - Uses devctx tools for 50-80% of operations
-- Token usage drops 85-90% (proven, measured)
+- Reduced tool-response size can lower context consumption
 - Responses often faster due to less data to process (inferred from token savings)
 
 **Typical scenario:**
 - Agent uses devctx tools for complex tasks
 - Uses built-in tools for simple tasks
-- Token usage drops 60-80%
+- Savings vary with the task and tool usage
 - Noticeable improvement in efficiency
 
 **Worst case scenario:**
@@ -520,7 +528,7 @@ This MCP **does not intercept** your prompts magically. Here's what actually hap
 
 **Honest claim:** We provide **better context** (more relevant, less noise), which **can help** agents respond more efficiently in complex tasks when the workflow is followed. 
 
-**What's proven:** 90% token savings (measured across 3,666 operations).  
+**What's measured:** Tool usage and estimated compression against documented baselines, not actual agent input-token savings.
 **What's inferred:** Quality improvement (better input → potentially better output, but not explicitly measured).  
 **What we don't control:** Agent correctness, task success, response accuracy.
 
@@ -580,7 +588,7 @@ smart_turn({
 })
 ```
 
-**Token usage:** 150K → 15K (90% savings)
+**Illustrative token comparison:** 150K → 15K
 
 ---
 
@@ -634,7 +642,7 @@ smart_turn({
 })
 ```
 
-**Token usage:** 200K → 25K (87% savings)
+**Illustrative token comparison:** 200K → 25K
 
 ---
 
@@ -688,7 +696,7 @@ smart_turn({
 })
 ```
 
-**Token usage:** 180K → 20K (89% savings)
+**Illustrative token comparison:** 180K → 20K
 
 ---
 
@@ -737,7 +745,7 @@ smart_turn({
 })
 ```
 
-**Token usage:** 120K → 12K (90% savings)
+**Illustrative token comparison:** 120K → 12K
 
 ---
 
@@ -787,7 +795,7 @@ smart_turn({
 })
 ```
 
-**Token usage:** 300K → 30K (90% savings)
+**Illustrative token comparison:** 300K → 30K
 
 ---
 
@@ -872,13 +880,13 @@ Build a symbol index for the project (functions, classes, imports).
 
 ### smart_metrics
 
-Inspect token savings and usage statistics.
+Inspect estimated compression and tool usage statistics.
 
 ```javascript
 { window: '24h' }  // or '7d', '30d', 'all'
 ```
 
-**When to use:** Verify the MCP is working and see actual savings.
+**When to use:** Verify tool usage and inspect theoretical savings estimates.
 
 ## Advanced Tools
 
@@ -1159,7 +1167,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.0.0 (or later)
+# Should show: smart-context-mcp@2.1.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp
@@ -1171,9 +1179,12 @@ npm install -g smart-context-mcp
 
 **After updating:** The binary is updated globally, but agent rules (`.cursorrules`, `CLAUDE.md`, `AGENTS.md`) in each project are generated from the installed version and are **not updated automatically**.
 
-Re-run init after each update to get the latest rules:
+Check the generated files for your selected client(s) after each update, then re-run init if needed:
 
 ```bash
+# Check without writing (exit 1 if files need updating)
+smart-context-init --target . --clients cursor --check
+
 # Re-apply rules to a project after updating
 npx smart-context-init --target /path/to/your/project --clients cursor
 # or for all clients
@@ -1262,35 +1273,35 @@ What makes this MCP different is **task-specific agent guidance**. Installation 
 smart_turn(start) → smart_search(intent=debug) → smart_read(symbol) → 
 smart_shell('npm test') → fix → smart_turn(end)
 ```
-**Savings:** 90% (150K → 15K tokens)
+**Illustrative compression:** 90% (150K → 15K tokens)
 
 ### Code Review Profile
 ```
 smart_turn(start) → smart_context(diff=true) → smart_read(signatures) → 
 review → smart_turn(end)
 ```
-**Savings:** 87% (200K → 25K tokens)
+**Illustrative compression:** 87% (200K → 25K tokens)
 
 ### Refactoring Profile
 ```
 smart_turn(start) → smart_context(entryFile) → smart_read(signatures) → 
 refactor → smart_shell('npm test') → smart_turn(end)
 ```
-**Savings:** 89% (180K → 20K tokens)
+**Illustrative compression:** 89% (180K → 20K tokens)
 
 ### Testing Profile
 ```
 smart_turn(start) → smart_search(intent=tests) → smart_read(symbol) → 
 write test → smart_shell('npm test') → smart_turn(end)
 ```
-**Savings:** 90% (120K → 12K tokens)
+**Illustrative compression:** 90% (120K → 12K tokens)
 
 ### Architecture Profile
 ```
 smart_turn(start) → smart_context(detail=minimal) → smart_read(signatures) → 
 analyze → smart_turn(end)
 ```
-**Savings:** 90% (300K → 30K tokens)
+**Illustrative compression:** 90% (300K → 30K tokens)
 
 **Key insight:** The value isn't just in the tools—it's in teaching agents **when** and **how** to use them.
 
@@ -1408,7 +1419,7 @@ See [agent-rules/](./tools/devctx/agent-rules/) for complete profiles.
    - `smart_read` for file structure
    - `smart_search` for finding code
    - `smart_context` for comprehensive context
-   - `smart_metrics` to verify savings
+   - `smart_metrics` to inspect estimated compression
 
 4. **Let the agent decide:** Don't force tool usage. The generated rules will guide the agent naturally.
 
@@ -1453,7 +1464,7 @@ npm run report:metrics
 
 **Good signs:**
 - Tool usage > 0 (agent using devctx)
-- Savings 60-90% (compression working)
+- Inspect bounded retrieval estimates and response sizes
 - Multiple tools used (workflows followed)
 
 **Bad signs:**
@@ -1558,14 +1569,14 @@ export DEVCTX_SHOW_USAGE=false
 - **smart_read**: 3 calls | ~45.0K tokens saved (file1.js, file2.js, file3.js)
 - **smart_search**: 1 call | ~12.0K tokens saved (query)
 
-**Total saved:** ~57.0K tokens
+**Total estimated theoretical savings:** ~57.0K tokens
 
 *To disable this message: `export DEVCTX_SHOW_USAGE=false`*
 ```
 
 **Benefits:**
 - ✅ Know immediately if agent is using devctx
-- ✅ See token savings in real-time
+- ✅ See estimated compression in real time
 - ✅ Verify forcing prompts worked
 - ✅ Debug adoption issues instantly
 
@@ -1741,7 +1752,7 @@ See [MCP Prompts Documentation](./docs/mcp-prompts.md) for complete guide.
 
 ```bash
 npm run verify  # Feature verification (22 tools)
-npm test        # Unit tests (740+ tests)
+npm test        # Unit tests (extensive automated tests)
 npm run eval    # Synthetic corpus
 npm run eval:self  # Real project
 ```
@@ -2003,7 +2014,9 @@ export DEVCTX_CACHE_WARMING=false
 - **Git:** For diff-aware context and git blame
 - **ripgrep:** Included via `@vscode/ripgrep` (no system install needed)
 
-## Performance Comparison
+## Illustrative Performance Comparison
+
+Example comparison only; not a current measured agent benchmark or a guaranteed speedup.
 
 | Operation | Without MCP | With MCP | Savings |
 |-----------|-------------|----------|---------|
@@ -2171,13 +2184,13 @@ export DEVCTX_CACHE_WARMING=false
 
 ## Core Capabilities
 
-- ✅ **90% token reduction** through intelligent compression
+- ✅ **Smaller retrieval payloads** through intelligent compression
 - ✅ **Automatic orchestration** with shared layer and client adapters
 - ✅ **Session continuity** via SQLite state persistence
 - ✅ **Workflow tracking** (debugging, code review, refactoring, testing, architecture)
 - ✅ **Task runner CLI** with continuity-aware workflows
 - ✅ **Comparative metrics** for cross-client benchmarking
-- ✅ **Production-ready** with 740+ tests and release-gated benchmarks
+- ✅ **Production-ready** with extensive automated tests and release-gated benchmarks
 
 See [CHANGELOG.md](./CHANGELOG.md) for full release history.
 
@@ -2192,7 +2205,7 @@ This repository contains the `smart-context-mcp` npm package in `tools/devctx/`:
 │   ├── tests/             ← 740+ unit tests
 │   ├── evals/             ← Benchmarks & scenarios
 │   ├── scripts/           ← CLI binaries
-│   └── package.json       ← Package metadata (v2.0.0)
+│   └── package.json       ← Package metadata
 ├── docs/                  ← Documentation (GitHub only)
 ├── .github/workflows/     ← CI/CD with release gating
 └── README.md              ← This file

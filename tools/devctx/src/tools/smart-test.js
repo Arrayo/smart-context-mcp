@@ -103,21 +103,23 @@ const parseFailureFromOutput = (output) => {
   return failures;
 };
 
-const runAffected = async ({ diff, maxHops, maxFiles }) => {
+const runAffected = async ({ diff, ref, maxHops, maxFiles }) => {
   const root = projectRoot;
+  if (diff === false) return { success: false, action: 'affected', error: 'Affected analysis requires a Git diff.' };
+  if (typeof diff === 'string' && ref !== undefined && ref !== diff) return { success: false, action: 'affected', error: 'Conflicting diff and ref parameters.' };
+  const changed = await getChangedFiles(ref ?? (typeof diff === 'string' ? diff : 'HEAD'), root);
+  if (changed.error) return { success: false, action: 'affected', ref: changed.ref, error: changed.error };
   await ensureIndexReady({ root });
   const index = loadIndexForQuery(root);
   if (!index) {
     return { success: false, action: 'affected', error: 'index unavailable; run build_index first' };
   }
 
-  const ref = diff === false ? null : (diff === true || !diff ? 'HEAD' : diff);
-  const changed = ref ? await getChangedFiles(ref, root) : { files: [], ref: null, skippedDeleted: 0 };
 
-  const { tests, expanded } = detectAffectedTests(index, changed.files ?? [], { maxHops, maxFiles });
+  const { tests, expanded } = detectAffectedTests(index, [...changed.files, ...changed.deleted], { maxHops, maxFiles });
 
   const explicitChangedTests = (changed.files ?? []).filter(isTestFile);
-  const merged = [...new Set([...explicitChangedTests, ...tests])].slice(0, maxFiles);
+  const merged = [...new Set([...explicitChangedTests, ...tests])].filter(file => !changed.deleted.includes(file)).slice(0, maxFiles);
 
   recordToolUsage({ tool: 'smart_test', savedTokens: 0, target: 'affected' });
   recordDevctxOperation();
@@ -135,6 +137,7 @@ const runAffected = async ({ diff, maxHops, maxFiles }) => {
     action: 'affected',
     ref: changed.ref ?? null,
     changedFiles: changed.files ?? [],
+    deletedFiles: changed.deleted,
     affectedTests: merged,
     stats: {
       changedFiles: changed.files?.length ?? 0,
@@ -143,7 +146,7 @@ const runAffected = async ({ diff, maxHops, maxFiles }) => {
       maxHops: maxHops ?? DEFAULT_HOPS,
     },
     hints: merged.length === 0
-      ? ['No affected tests detected; consider running the full suite or inspect graph coverage.']
+      ? [changed.deleted.length ? 'Deleted files may have callers missing from the current graph; run the full suite.' : 'No affected tests detected; consider running the full suite or inspect graph coverage.']
       : [`Run with action='run' to execute these ${merged.length} test files.`],
   };
 };
@@ -248,8 +251,11 @@ export const smartTest = async ({
     return { success: false, error: `Invalid action: ${action}. Allowed: ${[...VALID_ACTIONS].join(', ')}` };
   }
 
-  if (action === 'affected') return runAffected({ diff, maxHops, maxFiles });
-  if (action === 'run') return runRun({ runner, script, files, ref });
+  if (action === 'affected') return runAffected({ diff, ref, maxHops, maxFiles });
+  if (action === 'run') {
+    if (ref !== undefined) return { success: false, action, error: 'ref is only supported for affected analysis; run executes the current working tree.' };
+    return runRun({ runner, script, files });
+  }
   if (action === 'last_failure') return runLastFailure();
 
   return { success: false, error: `Unsupported action: ${action}` };

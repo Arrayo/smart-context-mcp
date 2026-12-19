@@ -1,8 +1,8 @@
 {
   "name": "smart-context-mcp",
   "mcpName": "io.github.Arrayo/smart-context-mcp",
-  "version": "2.0.0",
-  "description": "MCP server that reduces agent token usage by 90% with intelligent context compression, task checkpoint persistence, and workflow-aware agent guidance.",
+  "version": "2.1.0",
+  "description": "MCP server for code-aware context retrieval, compression, and task checkpointing for AI coding agents.",
   "author": "Francisco Caballero Portero <fcp1978@hotmail.com>",
   "type": "module",
   "repository": {
@@ -40,7 +40,8 @@
     "scripts/task-runner.js",
     "scripts/report-metrics.js",
     "scripts/report-workflow-metrics.js",
-    "scripts/report-adoption-metrics.js"
+    "scripts/report-adoption-metrics.js",
+    "agent-rules/profiles-compact/*.mdc"
   ],
   "engines": {
     "node": ">=20"

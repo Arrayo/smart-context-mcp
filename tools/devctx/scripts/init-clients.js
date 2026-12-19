@@ -26,6 +26,7 @@ const parseArgs = (argv) => {
     args: null,
     clients: [...supportedClients],
     dryRun: false,
+    check: false,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -72,6 +73,12 @@ const parseArgs = (argv) => {
       continue;
     }
 
+    if (token === '--check') {
+      options.check = true;
+      options.dryRun = true;
+      continue;
+    }
+
     if (token === '--dry-run') {
       options.dryRun = true;
       continue;
@@ -80,6 +87,7 @@ const parseArgs = (argv) => {
     throw new Error(`Unknown argument: ${token}`);
   }
 
+  if (options.clients.length === 1 && options.clients[0] === 'all') options.clients = [...supportedClients];
   const invalidClients = options.clients.filter((client) => !supportedClients.has(client));
 
   if (invalidClients.length > 0) {
@@ -109,7 +117,15 @@ const readJson = (filePath, fallback) => {
   }
 };
 
+let checkMode = false;
+let pendingUpdates = 0;
 const writeFile = (filePath, content, dryRun) => {
+  if (fs.existsSync(filePath) && fs.readFileSync(filePath, 'utf8') === content) return;
+  if (checkMode) {
+    pendingUpdates++;
+    console.log(`[outdated or missing] ${filePath}`);
+    return;
+  }
   if (dryRun) {
     console.log(`[dry-run] write ${filePath}`);
     return;
@@ -455,11 +471,11 @@ const cursorProfilesNote = `
 # Task-Specific Profiles
 
 For detailed workflows, see rules in this directory:
-- debugging.mdc - Error-first, symbol-focused (90% savings)
-- code-review.mdc - Diff-aware, API-focused (87% savings)
-- refactoring.mdc - Graph-aware, test-verified (89% savings)
-- testing.mdc - Coverage-aware, TDD-friendly (90% savings)
-- architecture.mdc - Index-first, minimal-detail (90% savings)
+- debugging.mdc - Error-first, symbol-focused
+- code-review.mdc - Diff-aware, API-focused
+- refactoring.mdc - Graph-aware, test-verified
+- testing.mdc - Coverage-aware, TDD-friendly
+- architecture.mdc - Index-first, minimal-detail
 
 These profiles are **conditionally applied** based on file globs and task context.
 The base rule (devctx.mdc) is **always active** but kept minimal to reduce fixed context cost.
@@ -544,6 +560,7 @@ const ensureGitignoreEntry = (targetDir, dryRun) => {
 
 const main = () => {
   const options = parseArgs(process.argv.slice(2));
+  checkMode = options.check;
   const targetDir = path.resolve(options.target);
   const defaultArgs = [normalizeCommandPath(path.relative(targetDir, path.join(devctxDir, 'src', 'mcp-server.js')))];
   const args = options.args ?? defaultArgs;
@@ -579,6 +596,11 @@ const main = () => {
     updateClaudeMd(targetDir, options.dryRun);
   }
 
+  if (checkMode) {
+    console.log(pendingUpdates ? `${pendingUpdates} file(s) need an update. Re-run smart-context-init without --check.` : 'Client configuration and rules are up to date.');
+    process.exitCode = pendingUpdates ? 1 : 0;
+    return;
+  }
   console.log(`configured clients: ${[...clientSet].join(', ')}`);
   console.log(`target: ${targetDir}`);
   console.log(`command: ${serverConfig.config.command} ${serverConfig.config.args.join(' ')}`);

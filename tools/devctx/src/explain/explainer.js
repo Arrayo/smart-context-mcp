@@ -12,7 +12,7 @@ const SIDE_EFFECT_PATTERNS = [
   { kind: 'network', re: /\b(fetch|axios|http\.request|https\.request|XMLHttpRequest|WebSocket)\b/ },
   { kind: 'process', re: /\b(process\.(env|exit|kill|chdir)|child_process|execSync|spawnSync|execFile|spawn)\b/ },
   { kind: 'logging', re: /\bconsole\.(log|info|warn|error|debug)\b/ },
-  { kind: 'mutation', re: /\b(this\.\w+\s*=|let\s+\w+\s*=|\w+\.push\(|\w+\.splice\(|delete\s+\w+\[)/ },
+  { kind: 'mutation', re: /\b(this\.\w+\s*=(?!=|>)|\w+\.push\(|\w+\.splice\(|delete\s+\w+\[)/ },
   { kind: 'throws', re: /\bthrow\s+(new\s+)?\w+/ },
   { kind: 'async', re: /\b(await|Promise\.(all|race|any|allSettled)|setTimeout|setInterval|setImmediate)\b/ },
   { kind: 'db', re: /\b(prepare|execute|query|transaction|raw|knex|pgp)\(/ },
@@ -103,13 +103,17 @@ export const buildStructuralExplanation = ({
     return null;
   }
 
-  const { block, startIdx } = extractBlock(lines, meta.line, 80);
+  const nextSymbol = (resolvedIndex?.files?.[relPath]?.symbols ?? [])
+    .filter(item => item.line > meta.line && item.parent === meta.parent)
+    .reduce((next, item) => Math.min(next, item.line), Infinity);
+  const maxLines = Math.min(80, nextSymbol - meta.line);
+  const { block, startIdx } = extractBlock(lines, meta.line, maxLines);
   const signature = meta.signature ?? lines[startIdx]?.trim() ?? '';
   const docstring = extractDocstring(lines, startIdx);
   const firstBodyLine = extractFirstBodyLine(lines, startIdx);
   const sideEffects = detectSideEffects(block);
   const callers = countCallers(resolvedIndex, relPath, symbol);
-  const contentHash = sha256(block);
+  const contentHash = sha256('structural-v2:' + block);
 
   return {
     symbol,

@@ -38,14 +38,15 @@ export const smartEdit = ({ pattern, replacement, files, mode = 'literal', dryRu
       }
 
       if (matches > 0) {
-        if (!dryRun) {
+        if (!dryRun && newContent !== content) {
           writeTextFile(filePath, newContent);
         }
         
         results.push({
           file: filePath,
           matches,
-          replaced: !dryRun,
+          replaced: !dryRun && newContent !== content,
+          wouldModify: newContent !== content,
           preview: dryRun ? {
             before: content.substring(0, 200),
             after: newContent.substring(0, 200),
@@ -53,7 +54,7 @@ export const smartEdit = ({ pattern, replacement, files, mode = 'literal', dryRu
         });
         
         totalMatches += matches;
-        if (!dryRun) totalReplacements += matches;
+        if (!dryRun && newContent !== content) totalReplacements += matches;
       } else {
         results.push({
           file: filePath,
@@ -70,12 +71,13 @@ export const smartEdit = ({ pattern, replacement, files, mode = 'literal', dryRu
   }
 
   const response = {
-    success: true,
+    success: results.every(r => !r.error),
     mode,
     pattern,
     dryRun,
     totalFiles: files.length,
-    filesModified: results.filter(r => r.matches > 0).length,
+    filesModified: results.filter(r => r.replaced).length,
+    filesWouldModify: results.filter(r => r.wouldModify).length,
     totalMatches,
     totalReplacements,
     results,

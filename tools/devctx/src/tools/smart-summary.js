@@ -18,6 +18,8 @@ import {
 } from '../storage/sqlite.js';
 
 const MAX_SESSION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const STALE_SESSION_AGE_MS = 72 * 60 * 60 * 1000;
+const STALE_PLANNING_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_TOKENS = 500;
 const ROLLING_LIMIT = 30;
 const ROLLING_KEEP = 20;
@@ -29,7 +31,7 @@ const applyRollingWindow = (items) => {
   const archived = items.length - ROLLING_KEEP;
   return { items: items.slice(-ROLLING_KEEP), archived };
 };
-const VALID_STATUSES = new Set(['planning', 'in_progress', 'blocked', 'completed']);
+const VALID_STATUSES = new Set(['planning', 'in_progress', 'blocked', 'completed', 'archived']);
 const ACTIVE_STATUSES = new Set(['planning', 'in_progress', 'blocked']);
 const DEFAULT_STATUS = 'in_progress';
 const AUTO_RESUME_SESSION_ID = 'auto';
@@ -117,7 +119,7 @@ const CHECKPOINT_POLICY_BY_EVENT = {
     reason: 'Heartbeat checkpoints are intentionally suppressed.',
   },
 };
-const SUMMARY_WRITE_ACTIONS = new Set(['update', 'append', 'auto_append', 'checkpoint', 'reset', 'compact']);
+const SUMMARY_WRITE_ACTIONS = new Set(['update', 'append', 'auto_append', 'checkpoint', 'reset', 'compact', 'close']);
 const getTimestamp = (value, fallback = Date.now()) => {
   const parsed = Date.parse(value ?? '');
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -190,7 +192,7 @@ const validateUpdateInput = (update) => {
   }
 
   if (update.status !== undefined && !VALID_STATUSES.has(update.status)) {
-    throw new Error(`Invalid status: ${update.status}. Valid statuses: planning, in_progress, blocked, completed`);
+    throw new Error(`Invalid status: ${update.status}. Valid statuses: planning, in_progress, blocked, completed, archived`);
   }
 };
 
@@ -793,6 +795,7 @@ const buildHandoffFallback = (db) => {
 
   const handoff = normalizeTaskHandoff(handoffRow);
   const taskRecord = handoff?.taskId ? normalizeTaskRow(getTaskRow(db, handoff.taskId)) : null;
+  if (taskRecord?.status === 'archived' || (handoff?.sessionId && getSessionRow(db, handoff.sessionId)?.status === 'archived')) return null;
   const summary = buildSummaryFromHandoff(handoff, taskRecord);
   const tokens = countTokens(JSON.stringify(summary));
 
@@ -1264,7 +1267,7 @@ const listSessions = (db, { cleanup = true } = {}) => {
   const now = Date.now();
 
   return db.prepare(`
-    SELECT session_id, goal, status, updated_at
+    SELECT session_id, goal, status, updated_at, completed_count
     FROM sessions
     ORDER BY datetime(updated_at) DESC, session_id ASC
   `).all().map((row) => {
@@ -1275,7 +1278,10 @@ const listSessions = (db, { cleanup = true } = {}) => {
       status: row.status,
       updatedAt: row.updated_at,
       ageMs,
-      isStale: ageMs > MAX_SESSION_AGE_MS,
+      isStale: ageMs > (row.status === 'planning' && !row.completed_count ? STALE_PLANNING_AGE_MS : STALE_SESSION_AGE_MS),
+      lifecycle: row.status === 'planning' && !row.completed_count
+        ? (ageMs > STALE_PLANNING_AGE_MS ? 'abandoned' : 'new')
+        : row.status,
     };
   });
 };
@@ -1284,7 +1290,7 @@ const getLatestSessionIdForTask = (db, taskId) =>
   db.prepare(`
     SELECT session_id
     FROM sessions
-    WHERE task_id = ?
+    WHERE task_id = ? AND status != 'archived'
     ORDER BY datetime(updated_at) DESC, session_id ASC
     LIMIT 1
   `).get(taskId)?.session_id ?? null;
@@ -1348,7 +1354,7 @@ const buildMutationBlockedResponse = ({ action, sessionId, repoSafety, reasons }
 };
 
 const resolveAutoResumeTarget = (db, { forceRecommended = false, cleanup = true } = {}) => {
-  const sessions = listSessions(db, { cleanup });
+  const sessions = listSessions(db, { cleanup }).filter(session => session.status !== 'archived' && !session.isStale);
   const candidates = buildResumeCandidates(sessions);
 
   if (sessions.length === 0) {
@@ -1504,7 +1510,9 @@ export const smartSummary = async ({
     const reader = allowReadSideEffects ? withStateDb : withStateDbSnapshot;
     return reader(async (db) => {
       const suppressReadSideEffects = !allowReadSideEffects;
-      const activeSessionId = getActiveSessionId(db);
+      const active = getActiveSessionId(db);
+      const activeSession = active ? listSessions(db, { cleanup: false }).find(s => s.sessionId === active) : null;
+      const activeSessionId = activeSession && !activeSession.isStale && activeSession.status !== 'archived' ? active : null;
       const wantsAutoResume = sessionId === undefined || sessionId === AUTO_RESUME_SESSION_ID;
       let targetSessionId = sessionId && sessionId !== AUTO_RESUME_SESSION_ID
         ? sessionId
@@ -1696,6 +1704,27 @@ export const smartSummary = async ({
         updatedAt: session.updatedAt,
       }, mutationSafety.repoSafety, suppressReadSideEffects);
     }, allowReadSideEffects ? undefined : {});
+  }
+
+  if (action === 'close') {
+    if (shouldBlockWrites) return buildMutationBlockedResponse({ action, sessionId, repoSafety: mutationSafety.repoSafety, reasons: mutationSafety.reasons });
+    return withStateDb((db) => {
+      const target = sessionId || getActiveSessionId(db);
+      if (!target || !getSessionRow(db, target)) return addRepoSafety({ action, success: false, message: 'No matching session to close.' });
+      const previousActive = getActiveSessionId(db);
+      const session = hydrateSession(getSessionRow(db, target));
+      db.exec('BEGIN');
+      try {
+        saveSession(db, target, { ...session, status: 'archived' }, { action: 'close' });
+        db.prepare('DELETE FROM active_session WHERE scope = ? AND session_id = ?').run(ACTIVE_SESSION_SCOPE, target);
+        if (previousActive && previousActive !== target) writeActiveSession(db, previousActive, getSessionRow(db, previousActive).updated_at);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return addRepoSafety({ action, success: true, sessionId: target, message: 'Session archived; history retained. Use explicit sessionId to inspect it.' });
+    });
   }
 
   if (action === 'reset') {

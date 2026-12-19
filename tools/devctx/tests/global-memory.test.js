@@ -21,6 +21,7 @@ import {
   isGlobalMemoryEnabled,
 } from '../src/global-memory/store.js';
 import { globalMemory } from '../src/tools/global-memory.js';
+import { projectRoot } from '../src/utils/runtime-config.js';
 
 const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
 const SKIP_SQLITE_TESTS = nodeMajor < 22 ? 'SQLite support requires Node 22+' : false;
@@ -255,7 +256,7 @@ describe('global-memory :: tool surface', { skip: SKIP_SQLITE_TESTS }, () => {
 
   it('supports noise_stats and noise_reset actions', async () => {
     process.env.DEVCTX_GLOBAL_MEMORY = 'true';
-    await recordNoiseHint({ projectPath: path.resolve('.'), hintKey: 'src/index.js' });
+    await recordNoiseHint({ projectPath: projectRoot, hintKey: 'src/index.js' });
 
     const stats = await globalMemory({ action: 'noise_stats' });
     assert.equal(stats.success, true);
