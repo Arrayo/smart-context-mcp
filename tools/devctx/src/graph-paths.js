@@ -34,18 +34,6 @@ export const resolveEntityToFiles = (index, entity) => {
   return [...new Set(hits.map((h) => h.path))];
 };
 
-const reconstructPath = (parents, target) => {
-  const path = [target];
-  let cursor = target;
-  while (parents.has(cursor)) {
-    const prev = parents.get(cursor);
-    if (prev === null) break;
-    path.unshift(prev);
-    cursor = prev;
-  }
-  return path;
-};
-
 export const findPath = (index, fromFile, toFile, { maxHops = DEFAULT_MAX_HOPS, directed = false } = {}) => {
   if (!index?.graph?.edges) return null;
   if (!fromFile || !toFile) return null;
@@ -54,25 +42,26 @@ export const findPath = (index, fromFile, toFile, { maxHops = DEFAULT_MAX_HOPS, 
   const adj = buildAdjacency(index, { directed });
   if (!adj.has(fromFile) && !adj.has(toFile)) return null;
 
-  const visited = new Map();
-  visited.set(fromFile, 0);
-  const parents = new Map([[fromFile, null]]);
-  const queue = [fromFile];
+  const buckets = Array.from({ length: maxHops * 5 + 1 }, () => []);
+  buckets[0].push({ file: fromFile, path: [fromFile], cost: 0 });
+  const best = new Map();
+  const isBarrel = file => /^(index|mod|exports|public[-_]api|barrel)\.[^.]+$/i.test(path.basename(file));
 
-  while (queue.length > 0) {
-    const current = queue.shift();
-    const depth = visited.get(current);
-    if (depth >= maxHops) continue;
-
-    const neighbors = adj.get(current) ?? new Set();
-    for (const next of neighbors) {
-      if (visited.has(next)) continue;
-      visited.set(next, depth + 1);
-      parents.set(next, current);
-      if (next === toFile) {
-        return { hops: depth + 1, path: reconstructPath(parents, toFile) };
+  for (const queue of buckets) {
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+      const current = queue[cursor];
+      const hops = current.path.length - 1;
+      if (current.file === toFile) return { hops, path: current.path, cost: current.cost };
+      if (hops >= maxHops) continue;
+      for (const next of adj.get(current.file) ?? []) {
+        if (current.path.includes(next)) continue;
+        // Penalize shared aggregation modules as intermediate edges, not endpoints.
+        const cost = current.cost + 1 + (next !== toFile && isBarrel(next) ? 4 : 0);
+        const key = next + '\0' + (hops + 1);
+        if ((best.get(key) ?? Infinity) <= cost) continue;
+        best.set(key, cost);
+        buckets[cost].push({ file: next, path: [...current.path, next], cost });
       }
-      queue.push(next);
     }
   }
 
@@ -150,6 +139,8 @@ export const buildPathsResult = (index, from, to, options = {}) => {
           resolved: { from: [f], to: [t] },
           found: true,
           hops: result.hops,
+          cost: result.cost ?? 0,
+          caveat: 'Import graph path, not proof of runtime calls or data flow.',
           path: describePath(index, result.path),
           fallback: null,
         };

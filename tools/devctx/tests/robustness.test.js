@@ -2852,7 +2852,7 @@ describe('getChangedFiles', () => {
 
   it('rejects refs with shell metacharacters', async () => {
     const result = await getChangedFiles('main; rm -rf /', tmpDir);
-    assert.ok(result.error?.includes('metacharacters'));
+    assert.ok(result.error);
     assert.deepEqual(result.files, []);
   });
 
@@ -2870,14 +2870,15 @@ describe('getChangedFiles', () => {
     assert.ok(result.files.includes('brand-new-file.js'), 'untracked file should be included with HEAD');
   });
 
-  it('does not include untracked files for non-HEAD refs', async () => {
+  it('includes untracked working-tree files for a valid non-HEAD ref', async () => {
     const { execSync } = await import('node:child_process');
     execSync('git init && git add . && git -c user.name=test -c user.email=test@test.com commit -m "init"', { cwd: tmpDir, stdio: 'ignore' });
-    execSync('git checkout -b feature', { cwd: tmpDir, stdio: 'ignore' });
+    execSync('git branch review-base && git checkout -b feature', { cwd: tmpDir, stdio: 'ignore' });
     fs.writeFileSync(path.join(tmpDir, 'brand-new-file.js'), 'export const x = 1;\n');
 
-    const result = await getChangedFiles('main', tmpDir);
-    assert.ok(!result.files.includes('brand-new-file.js'), 'untracked file should NOT be included for non-HEAD ref');
+    const result = await getChangedFiles('review-base', tmpDir);
+    assert.ok(!result.error);
+    assert.ok(result.files.includes('brand-new-file.js'), 'untracked working-tree file should be included');
   });
 });
 

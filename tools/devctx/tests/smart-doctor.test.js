@@ -30,7 +30,8 @@ try {
 
       const result = await smartDoctor();
 
-      assert.equal(result.overall, 'ok');
+      assert.equal(result.overall, 'warning');
+      assert.equal(result.checks.find(check => check.id === 'projectRoot')?.status, 'warning');
       assert.equal(result.storageHealth.issue, 'ok');
       assert.equal(result.checks.find((check) => check.id === 'storageHealth')?.status, 'ok');
       assert.equal(result.checks.find((check) => check.id === 'legacyState')?.status, 'ok');
@@ -71,7 +72,8 @@ try {
       const result = await smartDoctor();
       const compactionCheck = result.checks.find((check) => check.id === 'compaction');
 
-      assert.equal(result.overall, 'ok');
+      assert.equal(result.overall, 'warning');
+      assert.equal(result.checks.find(check => check.id === 'projectRoot')?.status, 'warning');
       assert.equal(compactionCheck?.status, 'info');
       assert.equal(compactionCheck?.details.reason, 'baseline_not_initialized');
       assert.equal(compactionCheck?.details.compactionEstimate.totalDeletes, 0);

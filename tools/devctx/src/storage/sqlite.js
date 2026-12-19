@@ -596,7 +596,7 @@ const sanitizeRetentionDays = (value) => {
 };
 
 const getSchemaVersion = (db) => Number(getMeta(db, 'schema_version') ?? 0);
-const VALID_STATUSES = new Set(['planning', 'in_progress', 'blocked', 'completed']);
+const VALID_STATUSES = new Set(['planning', 'in_progress', 'blocked', 'completed', 'archived']);
 
 const isStateDbLockError = (error) =>
   /database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(String(error?.message ?? error ?? ''));

@@ -1052,7 +1052,7 @@ test('smart_summary - stale active session is preserved', { skip: SKIP_SQLITE_TE
 
   assert.strictEqual(await sessionExists(staleActiveId), true, 'Active session should not be deleted even if stale');
 
-  const getResult = await smartSummary({ action: 'get' });
+  const getResult = await smartSummary({ action: 'get', sessionId: staleActiveId });
   assert.strictEqual(getResult.found, true);
   assert.strictEqual(getResult.sessionId, staleActiveId);
 

@@ -1,4 +1,6 @@
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -239,7 +241,7 @@ export const createDevctxServer = () => {
 
   server.tool(
     'smart_test',
-    'Test orchestration tied to the import graph. Three actions: (1) action="affected" — given a git diff (default HEAD), expand changed files through the import graph (max 2 hops by default) and return the list of test files that should re-run; no execution. (2) action="run" — execute a test runner from an allowlist (npm-test, npm-run, pnpm-test, pnpm-run, yarn-test, yarn-run, bun-test, bun-run, node-test, vitest, jest). Optional `script` for `*-run`, optional `files` list to target specific tests. Output is compressed; on failure the last_failure record is persisted in SQLite. (3) action="last_failure" — return the last persisted red run (command, exit code, failures, output excerpt). Replaces "run full suite + manually inspect failures" cycles.',
+    'Test orchestration tied to the import graph. Three actions: (1) action="affected" — given a git diff (default HEAD), expand changed files through the import graph (max 2 hops by default) and return the list of test files that should re-run; no execution. (2) action="run" — execute a test runner from an allowlist (npm-test, npm-run, pnpm-test, pnpm-run, yarn-test, yarn-run, bun-test, bun-run, node-test, vitest, jest). For affected, ref is the base commit and diff is an alias; conflicting values are rejected. Run always executes the current working tree. Optional `script` for `*-run`, optional `files` list to target specific tests. Output is compressed; on failure the last_failure record is persisted in SQLite. (3) action="last_failure" — return the last persisted red run (command, exit code, failures, output excerpt). Replaces "run full suite + manually inspect failures" cycles.',
     {
       action: z.enum(['affected', 'run', 'last_failure']),
       diff: z.union([z.boolean(), z.string()]).optional(),
@@ -479,9 +481,18 @@ export const createDevctxServer = () => {
     },
     async ({ mode, query, intent, symbolName, fileRefs, maxResultsPerProject, includeProjects, excludeProjects }) => {
       try {
+        const configFile = path.join(projectRoot, '.devctx-projects.json');
+        if (!fs.existsSync(configFile)) return asTextResult({
+          success: false, mode, error: 'Missing .devctx-projects.json in project root.',
+          exampleConfig: { projects: [{ name: 'shared', path: '../shared' }] },
+          ...(mode === 'discover' ? { projects: [] } : {}),
+        });
         if (mode === 'discover') {
           const projects = discoverRelatedProjects(projectRoot);
-          return asTextResult({ mode, projects });
+          return asTextResult({ mode, projects, ...(projects.length === 0 ? {
+            hint: 'No related projects configured or reachable. Create .devctx-projects.json in the project root.',
+            exampleConfig: { projects: [{ name: 'shared', path: '../shared' }] },
+          } : {}) });
         }
 
         if (mode === 'search') {
@@ -533,13 +544,13 @@ export const createDevctxServer = () => {
 
   server.tool(
     'smart_summary',
-    'Maintain compressed conversation state across turns. Actions: get (retrieve current/last session), update (create or replace a session; omitted fields are cleared), append (add to existing session), auto_append (append only if something meaningful changed), checkpoint (event-driven orchestration that decides whether to auto-persist), reset (clear session), list_sessions (show all sessions), compact (apply retention/compaction to SQLite events), cleanup_legacy (inspect or remove imported legacy JSON/JSONL files). Sessions persist in project-local SQLite with 30-day retention defaults. Auto-generates sessionId from goal if omitted. `get` auto-resumes the active session when present, otherwise falls back to the best saved session when unambiguous; pass `sessionId: "auto"` to accept the recommended session even when multiple recent candidates exist. Returns a resume summary capped at maxTokens (default 500) plus compression metadata (`truncated`, `compressionLevel`, `omitted`) and `schemaVersion`. Exposes `repoSafety`, `mutationSafety`, `degradedMode`, and `storageHealth` so agents can detect blocked, read-only, missing, oversized, locked, or corrupted local state. Tracks: goal, status, pinned context, unresolved questions, current focus, blockers, next step, completed steps, key decisions, and touched files.',
+    'Maintain compressed conversation state across turns. Actions: get (retrieve current/last session), update (create or replace a session; omitted fields are cleared), append (add to existing session), auto_append (append only if something meaningful changed), checkpoint (event-driven orchestration that decides whether to auto-persist), close (archive session without deleting its history), reset (clear session), list_sessions (show all sessions), compact (apply retention/compaction to SQLite events), cleanup_legacy (inspect or remove imported legacy JSON/JSONL files). Sessions persist in project-local SQLite with 30-day retention defaults. Auto-generates sessionId from goal if omitted. `get` auto-resumes the active session when present, otherwise falls back to the best saved session when unambiguous; pass `sessionId: "auto"` to accept the recommended session even when multiple recent candidates exist. Returns a resume summary capped at maxTokens (default 500) plus compression metadata (`truncated`, `compressionLevel`, `omitted`) and `schemaVersion`. Exposes `repoSafety`, `mutationSafety`, `degradedMode`, and `storageHealth` so agents can detect blocked, read-only, missing, oversized, locked, or corrupted local state. Tracks: goal, status, pinned context, unresolved questions, current focus, blockers, next step, completed steps, key decisions, and touched files.',
     {
-      action: z.enum(['get', 'update', 'append', 'auto_append', 'checkpoint', 'reset', 'list_sessions', 'compact', 'cleanup_legacy']),
+      action: z.enum(['get', 'update', 'append', 'auto_append', 'checkpoint', 'close', 'reset', 'list_sessions', 'compact', 'cleanup_legacy']),
       sessionId: z.string().optional(),
       update: z.object({
         goal: z.string().optional(),
-        status: z.enum(['planning', 'in_progress', 'blocked', 'completed']).optional(),
+        status: z.enum(['planning', 'in_progress', 'blocked', 'completed', 'archived']).optional(),
         pinnedContext: z.array(z.string()).optional(),
         unresolvedQuestions: z.array(z.string()).optional(),
         currentFocus: z.string().optional(),
@@ -559,7 +570,7 @@ export const createDevctxServer = () => {
       vacuum: z.boolean().optional(),
       apply: z.boolean().optional(),
       goal: z.string().optional(),
-      status: z.enum(['planning', 'in_progress', 'blocked', 'completed']).optional(),
+      status: z.enum(['planning', 'in_progress', 'blocked', 'completed', 'archived']).optional(),
       pinnedContext: z.array(z.string()).optional(),
       unresolvedQuestions: z.array(z.string()).optional(),
       currentFocus: z.string().optional(),
@@ -639,7 +650,7 @@ export const createDevctxServer = () => {
       prompt: z.string().optional(),
       update: z.object({
         goal: z.string().optional(),
-        status: z.enum(['planning', 'in_progress', 'blocked', 'completed']).optional(),
+        status: z.enum(['planning', 'in_progress', 'blocked', 'completed', 'archived']).optional(),
         pinnedContext: z.array(z.string()).optional(),
         unresolvedQuestions: z.array(z.string()).optional(),
         currentFocus: z.string().optional(),

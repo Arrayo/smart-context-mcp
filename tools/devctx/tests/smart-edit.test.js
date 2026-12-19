@@ -30,7 +30,9 @@ describe('smart_edit', () => {
 
     assert.equal(result.success, true);
     assert.equal(result.totalMatches, 2);
-    assert.equal(result.filesModified, 1);
+    assert.equal(result.filesModified, 0);
+    assert.equal(result.filesWouldModify, 1);
+    assert.equal(result.totalReplacements, 0);
     assert.equal(result.dryRun, true);
   });
 
@@ -106,7 +108,7 @@ describe('smart_edit', () => {
       dryRun: false,
     });
 
-    assert.equal(result.success, true);
+    assert.equal(result.success, false);
     assert.ok(result.results[0].error);
   });
 });

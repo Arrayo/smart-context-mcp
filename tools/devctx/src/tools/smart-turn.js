@@ -1,4 +1,6 @@
 import { buildIndexIncremental, persistIndex } from '../index.js';
+import { findGitRoot } from '../utils/git.js';
+import fs from 'node:fs';
 import { triggerBackgroundIndexBuild } from '../index-manager.js';
 import { selectWorkspaceScope } from '../workspace-scope.js';
 import { projectRoot } from '../utils/runtime-config.js';
@@ -252,10 +254,34 @@ const summarizeRefreshedContext = (result, { indexRefreshed = false } = {}) => {
   };
 };
 
+// A workspace root may hold thousands of repositories. Never start a global
+// synchronous index build implicitly just to recover a conversation.
+const canRefreshPromptContext = (prompt) => {
+  const root = selectWorkspaceScope({ root: projectRoot, task: prompt });
+  if (root !== projectRoot || findGitRoot(root)) return true;
+  try {
+    const dir = fs.opendirSync(root);
+    try {
+      let directories = 0;
+      for (let i = 0; i < 128; i++) {
+        const entry = dir.readSync();
+        if (!entry) return true;
+        if (entry.isDirectory() && !entry.name.startsWith('.') && ++directories >= 32) return false;
+      }
+      return false;
+    } finally { dir.closeSync(); }
+  } catch { return false; }
+};
+
 const refreshPromptContext = async (prompt) => {
   if (!hasMeaningfulPrompt(prompt)) {
     return null;
   }
+
+  if (!canRefreshPromptContext(prompt)) return {
+    indexFreshness: 'unavailable', indexRefreshed: false, graphCoverage: null, topFiles: [],
+    hints: ['Implicit context refresh skipped for a broad workspace. Use smart_context with a project path.'],
+  };
 
   const buildContext = async () => smartContext({
     task: prompt,
@@ -526,7 +552,7 @@ const startTurn = async ({
   }
 
   if (process.env.DEVCTX_DISABLE_BACKGROUND_TASKS !== 'true') {
-    triggerBackgroundIndexBuild({ root: selectWorkspaceScope({ root: projectRoot, task: prompt }) }).catch(() => {});
+    if (canRefreshPromptContext(prompt)) triggerBackgroundIndexBuild({ root: selectWorkspaceScope({ root: projectRoot, task: prompt }) }).catch(() => {});
     runStorageMaintenance().catch(() => {});
   }
 

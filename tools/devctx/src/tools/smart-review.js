@@ -1,4 +1,5 @@
 import path from 'node:path';
+import fs from 'node:fs';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { loadIndexForQuery, isTestFile, queryRelated } from '../index.js';
@@ -21,29 +22,28 @@ const execFile = promisify(execFileCallback);
 const DEFAULT_MAX_FILES = 30;
 const DEFAULT_MAX_CALLERS = 5;
 const DEFAULT_MAX_TESTS = 5;
-const SAFE_REF_RE = /^[A-Za-z0-9._\/\-]+$/;
-
-const getFileDiff = async (ref, relPath, root) => {
-  if (!SAFE_REF_RE.test(ref) || !SAFE_REF_RE.test(relPath)) return '';
-  try {
-    const { stdout } = await execFile('git', ['diff', '-U3', ref, '--', relPath], {
-      cwd: root,
-      timeout: 10000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    return stdout;
-  } catch {
-    return '';
+const getFileDiff = async (ref, relPath, root, untracked) => {
+  if (untracked) {
+    const absolute = path.join(root, relPath);
+    const stat = fs.lstatSync(absolute);
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw new Error('Untracked file is not a regular text file within the review limit');
+    const content = fs.readFileSync(absolute, 'utf8');
+    if (content.includes('\0')) throw new Error('Binary file cannot be reviewed by text heuristics');
+    return '@@ -0,0 +1 @@\n' + content.split('\n').map(line => '+' + line).join('\n');
   }
+  const { stdout } = await execFile('git', ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '-U3', ref, '--', relPath], {
+    cwd: root, timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+  });
+  if (!stdout || /Binary files .* differ/.test(stdout)) throw new Error('No reviewable text diff');
+  return stdout;
 };
 
 const blameSymbol = async ({ root, relPath, line }) => {
   if (!Number.isInteger(line) || line < 1) return null;
-  if (!SAFE_REF_RE.test(relPath)) return null;
   try {
     const { stdout } = await execFile(
       'git',
-      ['blame', '-L', `${line},${line}`, '--porcelain', '--', relPath],
+      ['--literal-pathspecs', 'blame', '-L', `${line},${line}`, '--porcelain', '--', relPath],
       { cwd: root, timeout: 5000, maxBuffer: 256 * 1024 },
     );
     const lines = stdout.split('\n');
@@ -80,30 +80,42 @@ export const smartReview = async ({
   maxTests = DEFAULT_MAX_TESTS,
   includeBlame = false,
 } = {}) => {
-  if (typeof ref !== 'string' || !SAFE_REF_RE.test(ref)) {
-    return { success: false, error: `Invalid ref: ${ref}` };
-  }
-
   const root = projectRoot;
+  const changed = await getChangedFiles(ref, root);
+  if (changed.error) return { success: false, ref, error: changed.error };
   await ensureIndexReady({ root });
   const index = loadIndexForQuery(root);
 
-  const changed = await getChangedFiles(ref, root);
-  const detailed = await getDetailedDiff(ref, root);
+  let detailed;
+  try {
+    detailed = await getDetailedDiff(changed.resolvedRef, root, { strict: true });
+  } catch (error) {
+    return { success: false, ref, error: 'Could not retrieve diff statistics: ' + error.message };
+  }
   const detailedMap = new Map(detailed.map((d) => [d.file, d]));
-
-  const files = trimList(changed.files ?? [], maxFiles);
+  const files = trimList([...changed.files, ...changed.deleted], maxFiles);
+  const skippedFiles = [];
 
   const analyzed = [];
   for (const relPath of files) {
     const stats = detailedMap.get(relPath) ?? { additions: 0, deletions: 0, totalChanges: 0, changeType: 'unknown' };
-    const diffText = await getFileDiff(ref, relPath, root);
+    let diffText;
+    try {
+      diffText = await getFileDiff(changed.resolvedRef, relPath, root, changed.untracked.includes(relPath));
+    } catch (error) {
+      skippedFiles.push({ path: relPath, reason: error.message });
+      continue;
+    }
+    if (changed.untracked.includes(relPath)) {
+      stats.additions = diffText.split('\n').filter(line => line.startsWith('+')).length;
+      stats.changeType = 'addition';
+    }
     const issues = detectIssuesInDiff(diffText, { relPath });
 
     const related = index ? queryRelated(index, relPath) : { importedBy: [], tests: [], imports: [] };
     const callers = trimList(related.importedBy ?? [], maxCallers);
     const affectedTests = trimList(related.tests ?? [], maxTests);
-    const changedSymbols = await getChangedSymbols(ref, relPath, root);
+    const changedSymbols = await getChangedSymbols(changed.resolvedRef, relPath, root);
 
     let blame = null;
     if (includeBlame && index && changedSymbols.length > 0) {
@@ -148,6 +160,7 @@ export const smartReview = async ({
   const crossLayer = layersTouched.length >= 2;
 
   const hints = [];
+  if (!index) hints.push('Import graph unavailable; callers and coverage gaps could not be verified.');
   if (issuesBySeverity.high > 0) {
     hints.push(`Resolve ${issuesBySeverity.high} high-severity issue(s) before merge.`);
   }
@@ -157,9 +170,11 @@ export const smartReview = async ({
   if (crossLayer) {
     hints.push(`Cross-layer change touches: ${layersTouched.join(', ')} — verify boundaries.`);
   }
-  if (hints.length === 0) {
-    hints.push('No blocking findings detected by heuristics. Still review logic.');
-  }
+  const totalChanged = changed.files.length + changed.deleted.length;
+  const complete = analyzed.length === totalChanged;
+  if (!totalChanged) hints.push('No changed files for this ref; no code was reviewed.');
+  else if (!complete) hints.push('Review incomplete: some changed files were not analyzed.');
+  else if (hints.length === 0) hints.push('No blocking findings detected by heuristics. Still review logic.');
 
   recordToolUsage({ tool: 'smart_review', savedTokens: 0, target: ref });
   recordDevctxOperation();
@@ -173,11 +188,14 @@ export const smartReview = async ({
   });
 
   return {
-    success: true,
+    success: skippedFiles.length === 0,
+    complete,
+    graphAvailable: Boolean(index),
+    skippedFiles,
     ref: changed.ref ?? ref,
     files: analyzed,
     summary: {
-      filesChanged: changed.files?.length ?? 0,
+      filesChanged: totalChanged,
       filesAnalyzed: analyzed.length,
       additions: totals.additions,
       deletions: totals.deletions,

@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { findGitRoot } from '../utils/git.js';
+import { projectRoot } from '../utils/paths.js';
+import { createRequire } from 'node:module';
 import { getRepoMutationSafety } from '../repo-safety.js';
 import {
   ACTIVE_SESSION_SCOPE,
@@ -17,6 +20,7 @@ import { recordDecision, DECISION_REASONS, EXPECTED_BENEFITS } from '../decision
 import { recordDevctxOperation } from '../missed-opportunities.js';
 import { countTokens } from '../tokenCounter.js';
 
+const require = createRequire(import.meta.url);
 const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_KEEP_LATEST_EVENTS_PER_SESSION = 20;
 const DEFAULT_KEEP_LATEST_METRICS = 1000;
@@ -487,7 +491,54 @@ export const smartDoctor = async ({ verifyIntegrity = true } = {}) => {
   });
   const legacyFiles = inspectLegacyFiles();
 
+  const gitRoot = findGitRoot(projectRoot);
+  const nested = [];
+  try {
+    const dir = fs.opendirSync(projectRoot);
+    try {
+      for (let i = 0; i < 256 && nested.length < 2; i++) {
+        const entry = dir.readSync();
+        if (!entry) break;
+        if (entry.isDirectory() && !entry.name.startsWith('.') && fs.existsSync(path.join(projectRoot, entry.name, '.git'))) nested.push(entry.name);
+      }
+    } finally { dir.closeSync(); }
+  } catch { /* diagnostic only */ }
+  const rootCheck = buildCheck({
+    id: 'projectRoot',
+    status: !gitRoot || nested.length > 1 || path.resolve(gitRoot) !== path.resolve(projectRoot) ? 'warning' : 'ok',
+    message: nested.length > 1 ? 'Multiple Git repositories detected; scope requests to a project.' : !gitRoot ? 'Project root is not a Git repository; Git-dependent tools require a repository.' : path.resolve(gitRoot) !== path.resolve(projectRoot) ? 'Configured project root is below the Git root.' : 'Project root matches Git working tree.',
+    details: { projectRoot, gitRoot, nestedRepositoriesSample: nested },
+  });
+  const copies = [];
+  const seen = new Set();
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    for (const bin of ['smart-context-mcp', 'smart-context-mcp.cmd']) {
+      try {
+        const real = fs.realpathSync(path.join(dir, bin));
+        const roots = [path.join(dir, 'node_modules', 'smart-context-mcp'), path.join(dir, '..', 'lib', 'node_modules', 'smart-context-mcp'), path.join(path.dirname(real), '..')];
+        for (const candidate of roots) {
+          const manifest = path.join(candidate, 'package.json');
+          if (!fs.existsSync(manifest)) continue;
+          const resolved = fs.realpathSync(manifest);
+          if (seen.has(resolved)) continue;
+          const pkg = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+          if (pkg.name !== 'smart-context-mcp') continue;
+          seen.add(resolved);
+          copies.push({ version: pkg.version, manifest: resolved });
+        }
+      } catch { /* PATH entry missing or not readable */ }
+    }
+  }
+  const runningVersion = require('../../package.json').version;
+  const versionCheck = buildCheck({
+    id: 'installedVersions',
+    status: copies.some(copy => copy.version !== runningVersion) ? 'warning' : 'ok',
+    message: copies.some(copy => copy.version !== runningVersion) ? 'Different MCP versions found on PATH; check the client executable.' : 'No conflicting package versions detected on PATH.',
+    details: { runningVersion, copies },
+  });
   const checks = [
+    rootCheck,
+    versionCheck,
     buildRepoSafetyCheck(mutationSafety),
     buildStorageCheck(storageHealth),
     buildCompactionCheck({ storageHealth, maintenance }),

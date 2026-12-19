@@ -2,7 +2,10 @@
 import path from 'node:path';
 import { smartRead } from '../src/tools/smart-read.js';
 import { smartSearch } from '../src/tools/smart-search.js';
-import { projectRoot } from '../src/utils/paths.js';
+import { fileURLToPath } from 'node:url';
+import { projectRoot, setProjectRoot } from '../src/utils/paths.js';
+
+setProjectRoot(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 import { createRecorder, emitJson, formatError } from './lib/smoke-helpers.js';
 
 const fixtureRoot = 'fixtures/formats';

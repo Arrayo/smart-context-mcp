@@ -45,6 +45,7 @@ const getActiveSession = async () => {
       const mostRecent = db.prepare(`
         SELECT session_id
         FROM sessions
+        WHERE status != 'archived'
         ORDER BY updated_at DESC
         LIMIT 1
       `).get();
@@ -60,7 +61,7 @@ const getActiveSession = async () => {
       WHERE session_id = ?
     `).get(activeSessionId);
 
-    if (!row) return null;
+    if (!row || row.status === 'archived') return null;
 
     const parseJsonField = (field) => {
       if (!field) return [];

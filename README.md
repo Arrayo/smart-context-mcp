@@ -2228,3 +2228,13 @@ MIT License - see [LICENSE](./LICENSE) file for details.
 - [GitHub Repository](https://github.com/Arrayo/smart-context-mcp)
 - [npm Package](https://www.npmjs.com/package/smart-context-mcp)
 - [Issue Tracker](https://github.com/Arrayo/smart-context-mcp/issues)
+
+### Reliability and diagnostics
+
+- Git review and affected-test analysis validate the commit ref with Git itself (including `HEAD~3`, `HEAD^` and `@`). They compare the selected commit with the current working tree, including untracked files. Missing repositories or invalid refs return errors. `smart_test(action="run")` always runs the current working tree.
+- Review results distinguish no changes, incomplete review and heuristic findings. A heuristic review is not proof of correctness.
+- With no explicit project-root setting, the server uses the nearest Git working-tree root. Explicit configuration is preserved. `smart_doctor` warns when Git is unavailable, when its bounded directory sample sees multiple repositories, or when different installed versions are visible on PATH.
+- `smart_metrics` reports estimated theoretical savings, not actual agent input-token savings. New search events use at most five returned files and twenty matches per file; context events use up to five returned files (up to 128 KiB per file). Historical events retain their original baselines; boundedRetrievalSavings reports new comparable retrieval estimates separately.
+- Planning sessions with no progress are flagged stale after 24 hours; other sessions after 72 hours. The default 30-day retention remains unchanged. Use `smart_summary(action="close")` to archive a session without deleting its history; archived sessions are excluded from implicit resume.
+- Use `smart-context-init --target . --check` to check generated configuration and rules without writes. A nonzero exit indicates missing or changed files. Re-run without `--check` to update them.
+- To enable automatic command-output capture, set `DEVCTX_OUTPUT_STORE=true` in the MCP server environment. Explicit smart_output calls remain available without this setting.
