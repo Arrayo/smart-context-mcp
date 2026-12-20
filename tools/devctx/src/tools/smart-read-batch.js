@@ -1,12 +1,13 @@
 import { smartRead } from './smart-read.js';
+import { resolveTokenBudgetWindow, settleResponseBudget } from '../utils/task-budget.js';
 import { countTokens } from '../tokenCounter.js';
 
 const serializedTokens = value => countTokens(JSON.stringify(value));
 
-export const smartReadBatch = async ({ files, maxTokens, tokenBudget, includeMetrics = false }) => {
+const smartReadBatchInternal = async ({ files, maxTokens, tokenBudget, includeMetrics = false }) => {
   const results = [];
   let totalTokens = 0;
-  const limit = Number.isFinite(maxTokens) && maxTokens >= 1 ? Math.floor(maxTokens) : null;
+  const limit = resolveTokenBudgetWindow({ maxTokens, tokenBudget }).effectiveMaxTokens;
 
   const responseFor = (items, tokens, stopped = false) => {
     const filesSkipped = stopped ? files.length - items.length : 0;
@@ -50,7 +51,6 @@ export const smartReadBatch = async ({ files, maxTokens, tokenBudget, includeMet
         startLine: item.startLine,
         endLine: item.endLine,
         maxTokens: itemLimit,
-        tokenBudget,
         includeMetrics,
       });
 
@@ -103,3 +103,8 @@ export const smartReadBatch = async ({ files, maxTokens, tokenBudget, includeMet
 
   return responseFor(results, totalTokens);
 };
+
+export const smartReadBatch = async (args) => settleResponseBudget(await smartReadBatchInternal(args), {
+  tokenBudget: args.tokenBudget, maxTokens: args.maxTokens, empty: { results: [] },
+  compact: value => ({ results: value.results ?? [], budgetApplied: true }),
+});

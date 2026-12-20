@@ -1,5 +1,16 @@
 # smart-context-mcp
 
+### Upcoming continuity and reliability improvements
+
+- Relevant project-local history is recalled automatically in `smart_turn(start)` and `smart_context`: decisions, completed work, blockers and observed test failures/recoveries. Historical evidence is data, not instructions; it does not verify today's code.
+- Checkpoint lessons are bounded (160 entries, 180 days); resetting a session removes its lessons. Recent test observations are separate (80 runs). Evidence is scrubbed before storage. Global memory remains opt-in.
+- Explicit task/session IDs take precedence over the active session; conflicts fail rather than resuming unrelated work.
+- Shared budgets charge serialized context, turn and batch-read responses once; individual reads retain content-budget semantics. A minimal failure envelope may exceed an impossibly small remaining budget.
+- MCP progress is request-scoped. Blocked/unavailable test runs are distinct from executed failures; local Node, Vitest and Jest runners do not require a general shell executable allowlist.
+- Delivery metrics count one MCP response per request, distinguish internal events and report signed theoretical savings rather than claiming billing savings.
+- Cross-project searches report coverage and search up to 50 eligible projects by default (`maxProjects` can be set up to 500; use `includeProjects` to target specific projects). Relative imports across configured roots are resolved when indexes are available; incomplete coverage is reported.
+
+
 MCP server for code-aware context retrieval, compression, and task checkpointing for AI coding agents.
 
 <p align="center">

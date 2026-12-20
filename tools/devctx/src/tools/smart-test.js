@@ -1,10 +1,15 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { loadIndexForQuery, isTestFile, queryRelated } from '../index.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { projectRoot } from '../utils/paths.js';
 import { resolveSafePath } from '../utils/fs.js';
 import { getChangedFiles } from './smart-context.js';
+import { recordTestObservation } from '../project-learning.js';
+import { scrubContent } from '../global-memory/scrub.js';
+import { getRepoMutationSafety } from '../repo-safety.js';
 import { smartShell } from './smart-shell.js';
 import {
   getLastTestFailure,
@@ -29,8 +34,8 @@ const ALLOWED_RUNNERS = new Map([
   ['bun-test', 'bun test'],
   ['bun-run', 'bun run'],
   ['node-test', 'node --test'],
-  ['vitest', 'npx vitest run'],
-  ['jest', 'npx jest'],
+  ['vitest', 'vitest run'],
+  ['jest', 'jest --runInBand'],
 ]);
 
 const detectAffectedTests = (index, changedFiles, { maxHops = DEFAULT_HOPS, maxFiles = DEFAULT_MAX_FILES } = {}) => {
@@ -66,7 +71,7 @@ const buildShellCommand = ({ runner, script, files }) => {
   const sanitizeArg = (arg) => {
     if (!arg || typeof arg !== 'string') return null;
     if (/[\s"';|&`$<>\\]/.test(arg)) return null;
-    if (arg.includes('..')) return null;
+    if (arg.includes('..') || arg.startsWith('-')) return null;
     return arg;
   };
 
@@ -81,7 +86,12 @@ const buildShellCommand = ({ runner, script, files }) => {
   if (Array.isArray(files) && files.length > 0) {
     const safeFiles = files.map(sanitizeArg).filter(Boolean);
     if (safeFiles.length !== files.length) throw new Error('one or more file targets contain unsafe characters');
-    if (safeFiles.length > 0) parts.push(...safeFiles);
+    if (safeFiles.length > 0) {
+      for (const file of safeFiles) {
+        if (!fs.statSync(resolveSafePath(file, projectRoot)).isFile()) throw new Error('Test target must be an existing file');
+      }
+      parts.push(...(runner.startsWith('npm-') ? ['--'] : []), ...safeFiles);
+    }
   }
 
   return parts.join(' ');
@@ -94,7 +104,7 @@ const parseFailureFromOutput = (output) => {
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^not ok\s+\d+/i.test(line) || /^\s*✗\s+/.test(line) || /\bFAIL\b/.test(line)) {
+    if (/^not ok\s+\d+/i.test(line) || /^\s*[✗✖]\s+/.test(line) || /\bFAIL\b/.test(line)) {
       const context = lines.slice(Math.max(0, i - 1), Math.min(lines.length, i + 4)).join('\n');
       failures.push({ line: i + 1, context: context.slice(0, 400) });
       if (failures.length >= 5) break;
@@ -170,6 +180,40 @@ const runAffected = async ({ diff, ref, files, maxHops, maxFiles }) => {
   };
 };
 
+const runLocalTestRunner = async ({ runner, files = [] }) => {
+  if (process.env.DEVCTX_SHELL_DISABLED === 'true') return { blocked: true, exitCode: 126, output: 'Shell execution is disabled' };
+  const roots = { vitest: 'node_modules/vitest/vitest.mjs', jest: 'node_modules/jest/bin/jest.js' };
+  let args;
+  try {
+    const targets = files.map(file => {
+      const resolved = resolveSafePath(file, projectRoot);
+      if (!fs.statSync(resolved).isFile()) throw new Error('Test target must be an existing file');
+      return resolved;
+    });
+    if (runner === 'node-test') args = ['--test', '--test-reporter=tap', ...targets];
+    else {
+      const executable = resolveSafePath(roots[runner], projectRoot);
+      if (!fs.statSync(executable).isFile()) throw new Error('Runner is not installed locally');
+      args = [executable, ...(runner === 'vitest' ? ['run'] : ['--runInBand']), ...targets];
+    }
+  } catch (error) {
+    return { executionError: true, exitCode: 127, output: error.message };
+  }
+  const timeout = Number(process.env.DEVCTX_SHELL_TIMEOUT_MS) || 15000;
+  try {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT; // do not inherit Node's internal child-test protocol
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, args, {
+      cwd: projectRoot, timeout, maxBuffer: 10 * 1024 * 1024, env,
+    });
+    return { exitCode: 0, output: stdout.slice(-5000), stderr: stderr.slice(-2000) };
+  } catch (error) {
+    return { exitCode: Number.isInteger(error.code) ? error.code : 1,
+      output: String(error.stdout ?? '').slice(-5000), stderr: String(error.stderr ?? error.message).slice(-2000),
+      timedOut: !!error.killed, executionError: !Number.isInteger(error.code) && !error.killed };
+  }
+};
+
 const runRun = async ({ runner = 'npm-test', script, files, ref, persistFailure = true }) => {
   let command;
   try {
@@ -178,35 +222,43 @@ const runRun = async ({ runner = 'npm-test', script, files, ref, persistFailure 
     return { success: false, action: 'run', error: error.message };
   }
 
-  const shellResult = await smartShell({ command });
+  const shellResult = ['node-test', 'vitest', 'jest'].includes(runner)
+    ? await runLocalTestRunner({ runner, files }) : await smartShell({ command });
   const stdout = shellResult.compressed ?? shellResult.output ?? '';
   const stderr = shellResult.stderr ?? '';
   const code = shellResult.exitCode ?? shellResult.code ?? (shellResult.blocked ? -1 : 0);
-  const passed = code === 0 && !shellResult.timedOut && !shellResult.blocked;
+  if (shellResult.blocked || shellResult.timedOut || shellResult.executionError) {
+    return { success: false, action: 'run', runner, command, exitCode: code, passed: false,
+      status: shellResult.blocked ? 'blocked' : shellResult.timedOut ? 'timed_out' : 'unavailable',
+      error: stdout || stderr || 'Test runner did not complete', failuresFound: 0, failures: [] };
+  }
+  const passed = code === 0;
 
   const failures = passed ? [] : parseFailureFromOutput(`${stdout}\n${stderr}`);
 
   let savedFailure = null;
-  if (!passed && persistFailure) {
+  const sideEffectsSuppressed = getRepoMutationSafety().shouldBlock;
+  if (!sideEffectsSuppressed && !passed && persistFailure) {
     try {
       savedFailure = await setLastTestFailure({
         payload: {
-          command,
+          command: scrubContent(command),
           runner,
           script: script ?? null,
           files: files ?? [],
           exitCode: code,
           ref: ref ?? null,
-          failures,
-          output: typeof stdout === 'string' ? stdout.slice(0, 4000) : '',
-          stderr: typeof stderr === 'string' ? stderr.slice(0, 2000) : '',
+          failures: failures.map(f => ({ ...f, context: scrubContent(f.context) })),
+          output: typeof stdout === 'string' ? scrubContent(stdout).slice(0, 4000) : '',
+          stderr: typeof stderr === 'string' ? scrubContent(stderr).slice(0, 2000) : '',
         },
       });
     } catch { /* best effort */ }
-  } else if (passed) {
-    try { await clearLastTestFailure(); } catch { /* ignore */ }
+  } else if (!sideEffectsSuppressed && passed) {
+    try { const previous = await getLastTestFailure(); if (previous?.command === scrubContent(command)) await clearLastTestFailure(); } catch { /* ignore */ }
   }
 
+  await recordTestObservation({ runner, command, status: passed ? 'passed' : 'failed', exitCode: code, files, failures });
   recordToolUsage({ tool: 'smart_test', savedTokens: 0, target: 'run' });
   recordDevctxOperation();
   recordDecision({
@@ -221,6 +273,8 @@ const runRun = async ({ runner = 'npm-test', script, files, ref, persistFailure 
   return {
     success: true,
     action: 'run',
+    status: passed ? 'passed' : 'failed',
+    ...(sideEffectsSuppressed ? { sideEffectsSuppressed: true, warnings: ['Repository safety prevented saving test history.'] } : {}),
     command,
     runner,
     exitCode: code,

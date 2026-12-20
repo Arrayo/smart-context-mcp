@@ -990,7 +990,17 @@ const filterGroupsByKinds = (groups, loadedIndex, indexRoot, kinds) => {
 // Candidate-only retrieval must obey the same ignore rules as textual search.
 // The index itself may contain Git-ignored files; do not expose them just
 // because their names/symbols happen to match.
-const visibleIndex = async (index, indexRoot, root, kinds) => {
+const currentIndexEntry = (root, rel, entry) => {
+  try {
+    const full = resolveSafePath(rel, root);
+    const stat = fs.statSync(full);
+    return stat.isFile() && Math.floor(stat.mtimeMs) === entry.mtime
+      && (entry.size === undefined || entry.size === stat.size)
+      && (entry.ctime === undefined || entry.ctime === stat.ctimeMs);
+  } catch { return false; }
+};
+
+const visibleIndex = async (index, indexRoot, root, kinds, verifySemantic = false) => {
   const baseArgs = buildRgBaseArgs();
   const globs = baseArgs.flatMap((arg, i) => arg === '--glob' ? ['--glob', baseArgs[i + 1]] : []);
   try {
@@ -998,20 +1008,29 @@ const visibleIndex = async (index, indexRoot, root, kinds) => {
       cwd: root, maxBuffer: 16 * 1024 * 1024, timeout: 5000,
     });
     const files = Object.create(null);
+    const visiblePaths = stdout.split('\0').filter(Boolean);
+    const canVerifySemantic = verifySemantic;
     const nameOnlyPaths = [];
+    let staleEntries = 0;
     const kindSet = new Set((kinds ?? []).map(kind => kind.toLowerCase()));
-    for (const rel of stdout.split('\0').filter(Boolean)) {
+    for (const rel of visiblePaths) {
       const absolute = path.resolve(root, rel);
       if (shouldIgnoreFile(absolute)) continue;
       const key = path.relative(indexRoot, absolute).replace(/\\/g, '/');
-      const entry = Object.hasOwn(index?.files ?? {}, key) ? index.files[key] : null;
+      let entry = Object.hasOwn(index?.files ?? {}, key) ? index.files[key] : null;
+      
       if (kindSet.size) {
         const symbols = (entry?.symbols ?? []).filter(symbol => kindSet.has(String(symbol.kind).toLowerCase()));
         if (symbols.length) files[key] = { ...entry, symbols };
       } else if (entry) files[key] = entry;
       else nameOnlyPaths.push(key);
     }
-    return { ...index, files, nameOnlyPaths };
+    if (canVerifySemantic && Object.keys(files).length <= 4000) {
+      for (const [key, entry] of Object.entries(files)) {
+        if (!currentIndexEntry(indexRoot, key, entry)) { delete files[key]; nameOnlyPaths.push(key); staleEntries++; }
+      }
+    }
+    return { ...index, files, nameOnlyPaths, staleEntries };
   } catch (error) {
     if (error.code === 1) return { ...index, files: {} };
     return null;
@@ -1024,16 +1043,21 @@ const coverage = (terms, text) => {
   const words = new Set(tokenize(text));
   return terms.filter(word => words.has(word)).length;
 };
-const indexWordCandidates = (index, terms, aliases = []) => {
+const indexWordCandidates = (index, terms, aliases = [], indexRoot) => {
   if (!index || terms.length < 2) return { hits: [], suggestions: [] };
   const hits = [];
   const suggestions = [];
+  let staleEntries = 0;
   const suggestionTerms = [...new Set([...terms, ...aliases])];
   for (const [rel, entry] of Object.entries(index.files)) {
     const basename = path.basename(rel, path.extname(rel));
     const nameCoverage = coverage(terms, basename);
     let symbolCoverage = 0;
-    for (const symbol of entry.symbols ?? []) {
+    const symbols = entry.symbols ?? [];
+    const hasCandidate = symbols.some(symbol => coverage(suggestionTerms, symbol.name) >= 2);
+    const fresh = !hasCandidate || currentIndexEntry(indexRoot, rel, entry);
+    if (!fresh) staleEntries++;
+    for (const symbol of fresh ? symbols : []) {
       const count = coverage(terms, symbol.name);
       symbolCoverage = Math.max(symbolCoverage, count);
       const hintCoverage = coverage(suggestionTerms, symbol.name);
@@ -1049,7 +1073,7 @@ const indexWordCandidates = (index, terms, aliases = []) => {
   }
   hits.sort((a,b) => b.nameCoverage - a.nameCoverage || b.symbolCoverage - a.symbolCoverage || a.rel.localeCompare(b.rel));
   suggestions.sort((a,b) => b.matchedWords - a.matchedWords || a.symbol.localeCompare(b.symbol) || a.path.localeCompare(b.path));
-  return { hits: hits.slice(0, 200), suggestions: suggestions.slice(0, 5), truncated: hits.length > 200 };
+  return { hits: hits.slice(0, 200), suggestions: suggestions.slice(0, 5), truncated: hits.length > 200, staleEntries };
 };
 
 const addRankedCandidate = (groups, absolute, source, boost, details, query, intent) => {
@@ -1139,7 +1163,11 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     loadedIndex = loadIndexForQuery(indexRoot);
     if (loadedIndex) {
       indexFreshness = 'fresh';
-      const hits = queryIndex(loadedIndex, query);
+      const hits = queryIndex(loadedIndex, query).filter(hit => {
+        const valid = currentIndexEntry(indexRoot, hit.path, loadedIndex.files[hit.path]);
+        if (!valid) indexFreshness = 'stale';
+        return valid;
+      });
       if (hits.length > 0) {
         indexHits = new Set(hits.map((h) => path.join(indexRoot, h.path)));
         const related = new Set();
@@ -1164,12 +1192,14 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   if (semanticLimit !== undefined && resolvedMode !== 'semantic') warnings.push('semanticLimit ignored outside semantic mode.');
   const queryWords = resolvedMode === 'needle' ? [] : plainQueryWords(query);
   const scopedIndex = queryWords.length >= 2 || resolvedMode === 'semantic'
-    ? await visibleIndex(loadedIndex, indexRoot, root, normalizedKinds) : null;
+    ? await visibleIndex(loadedIndex, indexRoot, root, normalizedKinds, resolvedMode === 'semantic') : null;
+  if (scopedIndex?.staleEntries) { indexFreshness = 'stale'; warnings.push('Stale indexed symbols excluded from ranking; refresh the index for new declarations.'); }
   let wordCandidates = { hits: [], suggestions: [] };
   if (queryWords.length >= 2) {
     if (!scopedIndex) warnings.push('Filename and identifier candidates unavailable; using textual search only.');
     else {
-      wordCandidates = indexWordCandidates(scopedIndex, queryWords, extractTechnicalAliases(query));
+      wordCandidates = indexWordCandidates(scopedIndex, queryWords, extractTechnicalAliases(query), indexRoot);
+      if (wordCandidates.staleEntries) { indexFreshness = 'stale'; warnings.push('Stale symbol candidates excluded from ranking.'); }
       for (const hit of wordCandidates.hits) {
         const absolute = path.join(indexRoot, hit.rel);
         const boost = 100 + 15 * hit.matchedWords + (hit.nameCoverage ? 15 : 0);

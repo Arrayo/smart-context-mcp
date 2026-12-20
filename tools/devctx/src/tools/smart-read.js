@@ -665,6 +665,17 @@ export const smartRead = async ({ filePath, mode = 'outline', startLine, endLine
     compressedText = truncateByTokens(compressedText, validBudget);
   }
 
+  // A concurrent read may have consumed the budget while parsing/cache I/O ran.
+  // Recheck, truncate and debit synchronously before any further await.
+  let remainingBudget;
+  if (normalizedTokenBudget) {
+    const currentLimit = resolveTokenBudgetWindow({ tokenBudget: normalizedTokenBudget, maxTokens }).effectiveMaxTokens;
+    if (countTokens(compressedText) > currentLimit) {
+      budgetTruncated = true;
+      compressedText = currentLimit > 0 ? truncateByTokens(compressedText, currentLimit) : '';
+    }
+    remainingBudget = consumeTokenBudget({ tokenBudget: normalizedTokenBudget, usedTokens: countTokens(compressedText) });
+  }
   const rawMode = effectiveMode === 'full' || effectiveMode === 'range';
   const parser = mode === 'explain' ? 'structural' : (rawMode ? 'raw' : resolveParserType(extension, fullPath));
   const truncated = budgetTruncated || compressedText.includes('[truncated ') || Boolean(validBudget && compressedText === '');
@@ -729,10 +740,7 @@ export const smartRead = async ({ filePath, mode = 'outline', startLine, endLine
   if (includeMetrics) result.metrics = metrics;
   if (normalizedTokenBudget) result.taskBudget = normalizedTokenBudget;
   if (normalizedTokenBudget) {
-    result.remainingBudget = consumeTokenBudget({
-      tokenBudget: normalizedTokenBudget,
-      usedTokens: countTokens(compressedText),
-    });
+    result.remainingBudget = remainingBudget;
   }
   if (effectiveMode !== mode) {
     result.chosenMode = effectiveMode;

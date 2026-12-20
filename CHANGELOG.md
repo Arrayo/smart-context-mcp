@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Isolate explicit task identities, fail mismatched requests, and recall bounded project-local checkpoint lessons and observed test outcomes automatically.
+- Distinguish blocked/unavailable tests from executed failures; support local Node/Vitest/Jest runners, redact persisted observations and report MCP errors.
+- Correct shared response-budget settlement, request-scoped MCP progress and external-versus-internal delivery metrics.
+- Report cross-project read/search coverage and resolve relative dependencies across configured indexes.
+- Exclude stale indexed symbol candidates before ranking; enforce stricter retrieval and synthetic workspace-scale gates.
+
 ## [2.2.1] - 2026-12-20
 
 - Make CLI help/version non-blocking and align package metadata with the existing Node.js 22+ runtime guard.

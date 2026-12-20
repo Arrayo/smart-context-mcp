@@ -391,6 +391,7 @@ export const smartShell = async ({ command }) => {
         : (error.stderr ?? error.message ?? ''),
       code: Number.isInteger(error.code) ? error.code : 1,
       timedOut: !!error.killed,
+      executionError: !Number.isInteger(error.code) && !error.killed,
     }),
   );
 
@@ -462,6 +463,7 @@ export const smartShell = async ({ command }) => {
     blocked: false,
     output: compressedText,
     ...(execution.timedOut ? { timedOut: true } : {}),
+    ...(execution.executionError ? { executionError: true } : {}),
     ...(captured.saved
       ? { outputRef: { id: captured.entry.id, kind: captured.entry.kind, lines: captured.entry.lines } }
       : {}),

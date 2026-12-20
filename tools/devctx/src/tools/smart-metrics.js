@@ -172,8 +172,9 @@ const readSqliteMetricsEntries = async ({ tool, sessionId, window }) => {
   }, safety.shouldBlock ? { filePath: resolved.storagePath } : undefined);
 };
 
+const externalEntries = entries => entries.filter(entry => entry.metadata?.origin !== 'internal');
 const summarizeBoundedBaselines = (entries) => {
-  const relevant = entries.filter(entry => ['smart_search', 'smart_context'].includes(entry.tool));
+  const relevant = externalEntries(entries).filter(entry => ['smart_search', 'smart_context'].includes(entry.tool));
   const bounded = relevant.filter(entry => entry.metadata?.theoretical === true && entry.metadata?.baseline?.startsWith('top-5-'));
   return {
     entryCount: bounded.length,
@@ -199,7 +200,7 @@ export const smartMetrics = async ({
       .filter((entry) => (tool ? entry.tool === tool : true))
       .filter((entry) => (resolvedSessionId ? entry.sessionId === resolvedSessionId : true));
 
-    const adoption = analyzeAdoption(filteredEntries);
+    const adoption = analyzeAdoption(externalEntries(filteredEntries));
     
     return attachSafetyMetadata({
       filePath: resolved.storagePath,
@@ -218,7 +219,7 @@ export const smartMetrics = async ({
       boundedRetrievalSavings: summarizeBoundedBaselines(filteredEntries),
       adoption,
       productQuality: analyzeProductQuality(filteredEntries),
-      latestEntries: buildLatestEntries(filteredEntries, latest),
+      latestEntries: buildLatestEntries(externalEntries(filteredEntries), latest),
     }, {
       repoSafety: null,
       sideEffectsSuppressed: false,
@@ -259,7 +260,7 @@ export const smartMetrics = async ({
     storageHealth,
   } = sqliteResult;
 
-  const adoption = analyzeAdoption(entries);
+  const adoption = analyzeAdoption(externalEntries(entries));
 
   return attachSafetyMetadata({
     filePath: resolved.storagePath,
@@ -278,7 +279,7 @@ export const smartMetrics = async ({
     boundedRetrievalSavings: summarizeBoundedBaselines(entries),
     adoption,
     productQuality: analyzeProductQuality(entries),
-    latestEntries: buildLatestEntries(entries, latest),
+    latestEntries: buildLatestEntries(externalEntries(entries), latest),
     storageHealth: storageHealth ?? (sideEffectsSuppressed
       ? await diagnoseStateStorage({ filePath: resolved.storagePath })
       : (preflightStorageHealth ?? null)),

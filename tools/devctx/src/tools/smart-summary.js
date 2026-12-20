@@ -1,3 +1,4 @@
+import { recordCheckpointLearning, forgetCheckpointLearning } from '../project-learning.js';
 import { countTokens } from '../tokenCounter.js';
 import { persistMetrics } from '../metrics.js';
 import { getRepoMutationSafety, getRepoSafety } from '../repo-safety.js';
@@ -1513,27 +1514,21 @@ export const smartSummary = async ({
       const active = getActiveSessionId(db);
       const activeSession = active ? listSessions(db, { cleanup: false }).find(s => s.sessionId === active) : null;
       const activeSessionId = activeSession && !activeSession.isStale && activeSession.status !== 'archived' ? active : null;
-      const wantsAutoResume = sessionId === undefined || sessionId === AUTO_RESUME_SESSION_ID;
-      let targetSessionId = sessionId && sessionId !== AUTO_RESUME_SESSION_ID
-        ? sessionId
-        : activeSessionId;
-      let resumeMeta = activeSessionId
-        ? {
-            autoResumed: false,
-            resumeSource: 'active',
-            recommendedSessionId: activeSessionId,
-          }
-        : null;
-
-      if (!targetSessionId && typeof taskId === 'string' && taskId.trim().length > 0) {
-        targetSessionId = getLatestSessionIdForTask(db, taskId.trim());
-        if (targetSessionId) {
-          resumeMeta = {
-            autoResumed: false,
-            resumeSource: 'task_id',
-            recommendedSessionId: targetSessionId,
-          };
-        }
+      const explicitSession = sessionId && sessionId !== AUTO_RESUME_SESSION_ID;
+      const explicitTask = typeof taskId === 'string' && taskId.trim().length > 0;
+      const wantsAutoResume = !explicitSession && !explicitTask;
+      const targetTask = explicitTask ? taskId.trim() : null;
+      let targetSessionId = explicitSession ? sessionId
+        : explicitTask ? getLatestSessionIdForTask(db, targetTask) : activeSessionId;
+      let resumeMeta = targetSessionId ? {
+        autoResumed: false,
+        resumeSource: explicitSession ? 'session_id' : explicitTask ? 'task_id' : 'active',
+        recommendedSessionId: targetSessionId,
+      } : null;
+      if (explicitTask && (!targetSessionId || getSessionRow(db, targetSessionId)?.task_id !== targetTask)) {
+        return addRepoSafety({ action: 'get', found: false, success: false,
+          sessionId: targetSessionId ?? null, error: 'Task not found or session/task identifiers disagree.' },
+        mutationSafety.repoSafety, suppressReadSideEffects);
       }
 
       if (!targetSessionId && wantsAutoResume) {
@@ -1601,7 +1596,7 @@ export const smartSummary = async ({
 
       const session = hydrateSession(getSessionRow(db, targetSessionId));
       if (!session) {
-        const handoffFallback = buildHandoffFallback(db);
+        const handoffFallback = wantsAutoResume ? buildHandoffFallback(db) : null;
         if (handoffFallback) {
           return addRepoSafety({
             action: 'get',
@@ -1620,6 +1615,8 @@ export const smartSummary = async ({
           action: 'get',
           sessionId: targetSessionId,
           found: false,
+          success: false,
+          error: 'Session not found.',
           message: 'Session not found.',
         }, mutationSafety.repoSafety, suppressReadSideEffects);
       }
@@ -1709,7 +1706,8 @@ export const smartSummary = async ({
   if (action === 'close') {
     if (shouldBlockWrites) return buildMutationBlockedResponse({ action, sessionId, repoSafety: mutationSafety.repoSafety, reasons: mutationSafety.reasons });
     return withStateDb((db) => {
-      const target = sessionId || getActiveSessionId(db);
+      const target = sessionId || (taskId ? getLatestSessionIdForTask(db, taskId.trim()) : getActiveSessionId(db));
+      if (target && taskId && getSessionRow(db, target)?.task_id !== taskId.trim()) return addRepoSafety({ action, success: false, error: 'Session does not belong to requested task.' });
       if (!target || !getSessionRow(db, target)) return addRepoSafety({ action, success: false, message: 'No matching session to close.' });
       const previousActive = getActiveSessionId(db);
       const session = hydrateSession(getSessionRow(db, target));
@@ -1738,11 +1736,14 @@ export const smartSummary = async ({
     }
 
     return withStateDb((db) => {
-      const targetSessionId = sessionId || getActiveSessionId(db);
-      if (!targetSessionId) {
+      const targetSessionId = sessionId || (taskId ? getLatestSessionIdForTask(db, taskId.trim()) : getActiveSessionId(db));
+      if (targetSessionId && taskId && getSessionRow(db, targetSessionId)?.task_id !== taskId.trim()) return addRepoSafety({ action, success: false, error: 'Session does not belong to requested task.' });
+      if (!targetSessionId || !getSessionRow(db, targetSessionId)) {
+        if (sessionId && !taskId && forgetCheckpointLearning(db, sessionId)) return addRepoSafety({ action, success: true, sessionId, message: 'Expired session lessons cleared.' });
         return addRepoSafety({
           action: 'reset',
           sessionId: null,
+          success: false,
           message: 'No session to reset.',
         });
       }
@@ -1752,6 +1753,7 @@ export const smartSummary = async ({
 
       db.exec('BEGIN');
       try {
+        forgetCheckpointLearning(db, targetSessionId);
         db.prepare('DELETE FROM sessions WHERE session_id = ?').run(targetSessionId);
         if (isActiveSession) {
           db.prepare('DELETE FROM active_session WHERE scope = ?').run(ACTIVE_SESSION_SCOPE);
@@ -1820,6 +1822,16 @@ export const smartSummary = async ({
         if (targetSessionId) {
           existingData = hydrateSession(getSessionRow(db, targetSessionId)) ?? {};
         }
+      }
+
+      if (taskId && typeof taskId === 'string' && taskId.trim()) {
+        const row = targetSessionId ? getSessionRow(db, targetSessionId) : null;
+        if ((row && row.task_id !== taskId.trim()) || (!row && action !== 'update')) {
+          return addRepoSafety({ action, success: false, sessionId: targetSessionId ?? null,
+            error: 'Task not found or session/task identifiers disagree.' });
+        }
+        // Explicit new task can be created through update; never attach it to the active one.
+        update = { ...update, taskId: taskId.trim() };
       }
 
       if (!targetSessionId || targetSessionId === 'new') {
@@ -1961,6 +1973,7 @@ export const smartSummary = async ({
             }
           : update,
       });
+      recordCheckpointLearning(db, savedData);
       const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(savedData, maxTokens);
       const rawTokens = countTokens(JSON.stringify(savedData));
       const summaryMetrics = buildSummaryMetrics(rawTokens, tokens);

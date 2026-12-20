@@ -27,6 +27,8 @@ export const discoverRelatedProjects = (root = projectRoot) => {
   if (!Array.isArray(config?.projects)) return [];
 
   const projects = [];
+  const names = new Set();
+  const paths = new Set();
 
   for (const project of config.projects) {
     if (!project || typeof project.path !== 'string' || typeof project.name !== 'string') continue;
@@ -35,6 +37,10 @@ export const discoverRelatedProjects = (root = projectRoot) => {
       : path.resolve(root, project.path);
 
     if (!fs.existsSync(projectPath)) continue;
+    let canonical;
+    try { canonical = fs.realpathSync(projectPath); } catch { continue; }
+    if (names.has(project.name) || paths.has(canonical)) continue;
+    names.add(project.name); paths.add(canonical);
 
     const indexPath = path.join(projectPath, '.devctx/index.json');
     const hasIndex = fs.existsSync(indexPath);
@@ -58,6 +64,7 @@ export const searchAcrossProjects = async (query, options = {}) => {
     maxResultsPerProject = 5,
     includeProjects = null,
     excludeProjects = null,
+    maxProjects = 50,
   } = options;
 
   const relatedProjects = discoverRelatedProjects(root);
@@ -70,8 +77,12 @@ export const searchAcrossProjects = async (query, options = {}) => {
   });
 
   const results = [];
-
-  for (const project of projectsToSearch) {
+  const failures = [];
+  const limit = Math.max(1, Math.min(500, Number(maxProjects) || 50));
+  const words = new Set(String(query).toLowerCase().split(/[^\p{L}\p{N}_.-]+/u));
+  projectsToSearch.sort((a,b) => Number(words.has(b.name.toLowerCase())) - Number(words.has(a.name.toLowerCase())));
+  const selected = projectsToSearch.slice(0, limit);
+  for (const project of selected) {
     try {
       const searchResult = await smartSearch({
         query,
@@ -82,6 +93,7 @@ export const searchAcrossProjects = async (query, options = {}) => {
         maxFiles: maxResultsPerProject,
       });
 
+      if (searchResult.error || searchResult.success === false) { failures.push(project.name); continue; }
       if (searchResult.topFiles && searchResult.topFiles.length > 0) {
         results.push({
           project: project.name,
@@ -97,10 +109,16 @@ export const searchAcrossProjects = async (query, options = {}) => {
         });
       }
     } catch {
-      continue;
+      failures.push(project.name);
     }
   }
 
+  Object.defineProperty(results, 'coverage', { value: {
+    eligible: projectsToSearch.length, searched: selected.length - failures.length,
+    skipped: projectsToSearch.length - selected.length, failed: failures.length,
+    complete: failures.length === 0 && projectsToSearch.length === selected.length,
+    failedProjects: failures.slice(0, 20),
+  } });
   return results;
 };
 
@@ -132,6 +150,7 @@ export const readAcrossProjects = async (fileRefs, root = projectRoot) => {
         project: ref.project,
         projectPath: project.path,
         file: ref.file,
+        ...(readResult.error ? { error: readResult.error } : {}),
         mode: readResult.mode,
         content: readResult.content,
         parser: readResult.parser,
@@ -186,50 +205,47 @@ export const findSymbolAcrossProjects = async (symbolName, root = projectRoot) =
 };
 
 export const getCrossProjectDependencies = (root = projectRoot) => {
-  const relatedProjects = discoverRelatedProjects(root).filter(p => p.hasIndex);
-  const dependencies = {
-    projects: [],
-    edges: [],
-  };
-
-  for (const project of relatedProjects) {
-    dependencies.projects.push({
-      name: project.name,
-      path: project.path,
-      type: project.type,
-    });
-
+  const configured = discoverRelatedProjects(root);
+  const projects = configured.map(({name, path, type}) => ({name, path, type}));
+  const indexed = new Map();
+  const missingIndexes = [];
+  for (const project of configured) {
     try {
       const index = loadIndexForQuery(project.path);
-      if (!index?.graph?.edges) continue;
-
-      for (const edge of index.graph.edges) {
-        if (edge.kind !== 'import') continue;
-
-        const fromAbs = path.join(project.path, edge.from);
-        const toAbs = path.join(project.path, edge.to);
-
-        const toProject = relatedProjects.find(p => 
-          toAbs.startsWith(p.path) && p.path !== project.path
-        );
-
-        if (toProject) {
-          const toRel = path.relative(toProject.path, toAbs);
-          dependencies.edges.push({
-            from: project.name,
-            fromFile: edge.from,
-            to: toProject.name,
-            toFile: toRel,
-            kind: 'cross-project-import',
-          });
-        }
-      }
-    } catch {
-      continue;
+      if (!index?.files) { missingIndexes.push(project.name); continue; }
+      indexed.set(project.path, { project, index });
+    } catch { missingIndexes.push(project.name); }
+  }
+  const byAbsoluteFile = new Map();
+  for (const { project, index } of indexed.values()) {
+    for (const rel of Object.keys(index.files)) {
+      const absolute = path.resolve(project.path, rel);
+      const current = byAbsoluteFile.get(absolute);
+      if (!current || current.project.path.length < project.path.length) byAbsoluteFile.set(absolute, { project, rel });
     }
   }
-
-  return dependencies;
+  const edges = [];
+  const seen = new Set();
+  const extensions = ['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs'];
+  for (const { project, index } of indexed.values()) {
+    for (const [rel, entry] of Object.entries(index.files)) {
+      for (const spec of entry.imports ?? []) {
+        if (typeof spec !== 'string' || !spec.startsWith('.')) continue;
+        const absolute = path.resolve(project.path, path.dirname(rel), spec);
+        const candidates = [absolute, ...extensions.map(ext => absolute + ext),
+          ...extensions.map(ext => path.join(absolute, 'index' + ext))];
+        const target = candidates.map(candidate => byAbsoluteFile.get(candidate)).find(Boolean);
+        if (!target || target.project.path === project.path) continue;
+        const id = JSON.stringify([project.name, rel, target.project.name, target.rel]);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        edges.push({ from: project.name, fromFile: rel, to: target.project.name, toFile: target.rel, kind: 'cross-project-import' });
+      }
+    }
+  }
+  return { projects, edges, coverage: { indexed: indexed.size, missingIndexes,
+    resolution: 'relative-imports-between-configured-indexes', complete: false,
+    note: 'Package aliases and unresolved imports are not proof of no dependency.' } };
 };
 
 export const getCrossProjectStats = (root = projectRoot) => {
