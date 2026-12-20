@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { loadIndexForQuery, isTestFile, queryRelated } from '../index.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { projectRoot } from '../utils/paths.js';
+import { resolveSafePath } from '../utils/fs.js';
 import { getChangedFiles } from './smart-context.js';
 import { smartShell } from './smart-shell.js';
 import {
@@ -103,11 +104,27 @@ const parseFailureFromOutput = (output) => {
   return failures;
 };
 
-const runAffected = async ({ diff, ref, maxHops, maxFiles }) => {
+const runAffected = async ({ diff, ref, files, maxHops, maxFiles }) => {
   const root = projectRoot;
-  if (diff === false) return { success: false, action: 'affected', error: 'Affected analysis requires a Git diff.' };
-  if (typeof diff === 'string' && ref !== undefined && ref !== diff) return { success: false, action: 'affected', error: 'Conflicting diff and ref parameters.' };
-  const changed = await getChangedFiles(ref ?? (typeof diff === 'string' ? diff : 'HEAD'), root);
+  let changed;
+  if (files !== undefined) {
+    if (diff !== undefined || ref !== undefined) return { success: false, action: 'affected', error: 'Use either explicit files or a Git diff/ref, not both.' };
+    if (!Array.isArray(files) || files.length === 0 || files.length > 200) return { success: false, action: 'affected', error: 'Provide between 1 and 200 explicit files.' };
+    try {
+      const explicitFiles = files.map(file => {
+        const absolute = resolveSafePath(file, root);
+        if (!fs.statSync(absolute).isFile()) throw new Error(`Not a file: ${file}`);
+        return path.relative(root, absolute).replace(/\\/g, '/');
+      });
+      changed = { files: [...new Set(explicitFiles)], deleted: [], ref: null };
+    } catch (error) {
+      return { success: false, action: 'affected', error: `Invalid explicit file: ${error.message}` };
+    }
+  } else {
+    if (diff === false) return { success: false, action: 'affected', error: 'Affected analysis requires a Git diff or explicit files.' };
+    if (typeof diff === 'string' && ref !== undefined && ref !== diff) return { success: false, action: 'affected', error: 'Conflicting diff and ref parameters.' };
+    changed = await getChangedFiles(ref ?? (typeof diff === 'string' ? diff : 'HEAD'), root);
+  }
   if (changed.error) return { success: false, action: 'affected', ref: changed.ref, error: changed.error };
   await ensureIndexReady({ root });
   const index = loadIndexForQuery(root);
@@ -136,6 +153,8 @@ const runAffected = async ({ diff, ref, maxHops, maxFiles }) => {
     success: true,
     action: 'affected',
     ref: changed.ref ?? null,
+    source: files !== undefined ? 'explicit_files' : 'git_diff',
+    ...(changed.files.some(file => !index.files[file]) ? { warnings: ['Some input files are not indexed; affected-test analysis may be incomplete.'] } : {}),
     changedFiles: changed.files ?? [],
     deletedFiles: changed.deleted,
     affectedTests: merged,
@@ -251,12 +270,22 @@ export const smartTest = async ({
     return { success: false, error: `Invalid action: ${action}. Allowed: ${[...VALID_ACTIONS].join(', ')}` };
   }
 
-  if (action === 'affected') return runAffected({ diff, ref, maxHops, maxFiles });
+  const warn = (result, ignored) => ignored.length ? {
+    ...result,
+    warnings: [...(result.warnings ?? []), `Parameters ignored for action '${action}': ${ignored.join(', ')}`],
+    ignoredParameters: ignored,
+  } : result;
+
+  if (action === 'affected') return warn(await runAffected({ diff, ref, files, maxHops, maxFiles }),
+    Object.entries({ runner, script }).filter(([, value]) => value !== undefined).map(([key]) => key));
   if (action === 'run') {
-    if (ref !== undefined) return { success: false, action, error: 'ref is only supported for affected analysis; run executes the current working tree.' };
-    return runRun({ runner, script, files });
+    if (ref !== undefined || diff !== undefined) return { success: false, action, error: 'ref/diff are only supported for affected analysis; run executes the current working tree.' };
+    const ignored = Object.entries({ maxHops, maxFiles, script: (runner ?? 'npm-test').endsWith('-run') ? undefined : script })
+      .filter(([, value]) => value !== undefined).map(([key]) => key);
+    return warn(await runRun({ runner, script, files }), ignored);
   }
-  if (action === 'last_failure') return runLastFailure();
+  if (action === 'last_failure') return warn(await runLastFailure(),
+    Object.entries({ diff, ref, files, maxHops, maxFiles, runner, script }).filter(([, value]) => value !== undefined).map(([key]) => key));
 
   return { success: false, error: `Unsupported action: ${action}` };
 };

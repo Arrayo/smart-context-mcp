@@ -17,6 +17,15 @@ MCP server for code-aware context retrieval, compression, and task checkpointing
   </a>
 </p>
 
+## Release 2.2.1
+
+- The CLI now responds promptly to `--help` and `--version`; package metadata declares the existing Node.js 22+ server requirement.
+
+- Plain-word searches such as `order mobile detail` can retrieve filenames and declared symbols in camelCase, snake_case or kebab-case without inventing literal text matches. Name coverage outranks repeated text; `didYouMean` provides bounded symbol suggestions, including known local technical aliases.
+- `smart_search(mode="semantic")` reports `semanticAvailable`, `semanticApplied` and `semanticStatus`. Local similarity can add candidates; unavailable, bounded or unchanged rankings are explicit. This is local lexical similarity, not a neural translation model. `needle` stays literal.
+- `smart_test(action="affected", files=[...])` analyses explicit existing files and their import graph instead of Git changes. Conflicting `ref`/`diff` inputs are rejected; unused action parameters are listed.
+- Explicit `maxFiles` is honored beyond the five-file default; response budgets and search scope/ignore rules still apply.
+
 ## Release 2.2.0
 
 - `smart_read_batch` applies a response-wide budget from the first file; partial content or an explicit budget error replaces oversized responses.
@@ -41,7 +50,7 @@ Reliability, diagnostics and more trustworthy context retrieval, without new man
 - If cross-project configuration is missing, `cross_project` explains how to create `.devctx-projects.json`.
 - Turn startup avoids an implicit broad index refresh; a hard cancellable timeout is not yet implemented.
 
-Node.js 20+ is required (22+ recommended for SQLite). See the [release history](https://github.com/Arrayo/smart-context-mcp/blob/main/CHANGELOG.md) for details.
+Node.js 22+ is required for the MCP server and SQLite-backed workflows. See the [release history](https://github.com/Arrayo/smart-context-mcp/blob/main/CHANGELOG.md) for details.
 
 ## Automatic workspace scoping
 
@@ -89,7 +98,7 @@ Minor release built around a **semantic engine**. MCP grows from **20 → 22 too
 - **Richer ADR/spec awareness and graph paths** carried over from the same roadmap: ADR sections are indexed as `kind='adr'` / `'adr-section'`, and `smart_context` can return graph **paths** between two files or symbols.
 
 - **Shared `tokenBudget` across tools.** `smart_read`, `smart_read_batch`, `smart_context`, `smart_turn` (`start` + `end`) and `smart_resume` now accept `tokenBudget: number | { id?, maxTokens, shared? }`. When `shared:true` (or `id` set), the budget is reused across calls inside the same task — so a multi-step agent flow can stay under a hard token ceiling without per-call bookkeeping. Responses include `taskBudget`, `remainingBudget`, and `budgetDetails` (`scope`, `actions`, degraded mode) when the budget actually changed the output.
-- **`smart_search` search modes.** New `mode: 'needle' | 'balanced' | 'semantic'` (default `balanced`). `needle` = literal exact only (no regex / no term expansion) — kills noise on debug queries. `balanced` = exact + regex + term expansion. `semantic` = exact-first plus the local semantic block only when exact signal is weak. The previous `semantic: true` flag remains as a legacy alias for `mode: 'semantic'`. Default `maxFiles` tightened 15 → 5. New `maxTokens` caps the whole response and compacts intelligently (matches first, then diagnostics, then semantic block). Per-file ranking is now inspectable via `matchedBy`, `boostSource`, `scoreBreakdown`, `whyRanked`. Response also returns `hasMore` / `totalFiles` / `nextSuggestedMaxFiles` and actionable `suggestions` when the query is too broad or empty.
+- **`smart_search` search modes.** New `mode: 'needle' | 'balanced' | 'semantic'` (default `balanced`). `needle` = literal exact only (no regex / no term expansion) — kills noise on debug queries. `balanced` = exact + regex + term expansion. `semantic` = local similarity with explicit availability, application and fallback diagnostics (since 2.2.1). The previous `semantic: true` flag remains as a legacy alias for `mode: 'semantic'`. Default `maxFiles` tightened 15 → 5. New `maxTokens` caps the whole response and compacts intelligently (matches first, then diagnostics, then semantic block). Per-file ranking is now inspectable via `matchedBy`, `boostSource`, `scoreBreakdown`, `whyRanked`. Response also returns `hasMore` / `totalFiles` / `nextSuggestedMaxFiles` and actionable `suggestions` when the query is too broad or empty.
 - **`smart_read` persistent cache + budget-aware `full` degradation.** New SQLite `read_cache` table keyed by `(filePath, mode, selector, content_hash)`. Second read of an unchanged file is virtually free. Mode `full` is now an **explicit last resort**: if a `tokenBudget`/`maxTokens` is set, it degrades to lighter modes first (outline → signatures → truncated) and reports the real mode used in `fullMode` + `budgetDetails`. New `clearReadCachePersistent` + GC integration in `runStorageMaintenance`.
 - **`smart_turn` simple-task skip heuristic.** When the prompt is short (≤ 40 chars after normalization), classified as a simple task, and no session/task is pinned, `smart_turn(start)` now returns `skipSmartTurn: true` with `recommendedPath.mode='simple_task_skip'` instead of paying the full orchestration cost. Saves continuity-resolution overhead on trivial prompts. `minimal` verbosity additionally compacts summary/refreshedContext to the fields agents actually consume.
 - **`global_memory` noise hints.** Per-project, scrubbed noise telemetry persisted to `~/.devctx/global.db` (`noise_hints` table). New actions `noise_stats` and `noise_reset` (full or via `query`). Lets `smart_search` learn which queries the agent already discovered to be noisy in a given repo and adjust ranking, without ever leaking content.
@@ -1175,7 +1184,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.2.0 (or later)
+# Should show: smart-context-mcp@2.2.1 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp

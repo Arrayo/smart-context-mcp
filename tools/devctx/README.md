@@ -5,6 +5,15 @@ MCP server for code-aware context retrieval, compression, and task checkpointing
 [![npm version](https://img.shields.io/npm/v/smart-context-mcp.svg)](https://www.npmjs.com/package/smart-context-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+## Release 2.2.1
+
+- The CLI now responds promptly to `--help` and `--version`; package metadata declares the existing Node.js 22+ server requirement.
+
+- Plain-word searches such as `order mobile detail` can retrieve filenames and declared symbols in camelCase, snake_case or kebab-case without inventing literal text matches. Name coverage outranks repeated text; `didYouMean` provides bounded symbol suggestions, including known local technical aliases.
+- `smart_search(mode="semantic")` reports `semanticAvailable`, `semanticApplied` and `semanticStatus`. Local similarity can add candidates; unavailable, bounded or unchanged rankings are explicit. This is local lexical similarity, not a neural translation model. `needle` stays literal.
+- `smart_test(action="affected", files=[...])` analyses explicit existing files and their import graph instead of Git changes. Conflicting `ref`/`diff` inputs are rejected; unused action parameters are listed.
+- Explicit `maxFiles` is honored beyond the five-file default; response budgets and search scope/ignore rules still apply.
+
 ## Release 2.2.0
 
 - `smart_read_batch` applies a response-wide budget from the first file; partial content or an explicit budget error replaces oversized responses.
@@ -29,7 +38,7 @@ Reliability, diagnostics and more trustworthy context retrieval, without new man
 - If cross-project configuration is missing, `cross_project` explains how to create `.devctx-projects.json`.
 - Turn startup avoids an implicit broad index refresh; a hard cancellable timeout is not yet implemented.
 
-Node.js 20+ is required (22+ recommended for SQLite). See the [release history](https://github.com/Arrayo/smart-context-mcp/blob/main/CHANGELOG.md) for details.
+Node.js 22+ is required for the MCP server and SQLite-backed workflows. See the [release history](https://github.com/Arrayo/smart-context-mcp/blob/main/CHANGELOG.md) for details.
 
 ## Automatic workspace scoping
 
@@ -89,7 +98,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.2.0 (or later)
+# Should show: smart-context-mcp@2.2.1 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp
@@ -692,7 +701,7 @@ Add to `.gitignore`:
 
 ## Requirements
 
-- Node.js 20+ (22+ for SQLite features)
+- Node.js 22+
 - Git (for diff and blame features)
 
 ## Security
