@@ -5,6 +5,13 @@ MCP server for code-aware context retrieval, compression, and task checkpointing
 [![npm version](https://img.shields.io/npm/v/smart-context-mcp.svg)](https://www.npmjs.com/package/smart-context-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+## Release 2.2.1
+
+- Plain-word searches such as `order mobile detail` can retrieve filenames and declared symbols in camelCase, snake_case or kebab-case without inventing literal text matches. Name coverage outranks repeated text; `didYouMean` provides bounded symbol suggestions, including known local technical aliases.
+- `smart_search(mode="semantic")` reports `semanticAvailable`, `semanticApplied` and `semanticStatus`. Local similarity can add candidates; unavailable, bounded or unchanged rankings are explicit. This is local lexical similarity, not a neural translation model. `needle` stays literal.
+- `smart_test(action="affected", files=[...])` analyses explicit existing files and their import graph instead of Git changes. Conflicting `ref`/`diff` inputs are rejected; unused action parameters are listed.
+- Explicit `maxFiles` is honored beyond the five-file default; response budgets and search scope/ignore rules still apply.
+
 ## Release 2.2.0
 
 - `smart_read_batch` applies a response-wide budget from the first file; partial content or an explicit budget error replaces oversized responses.
@@ -89,7 +96,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.2.0 (or later)
+# Should show: smart-context-mcp@2.2.1 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp

@@ -13,10 +13,11 @@ import { recordToolUsage } from '../usage-feedback.js';
 import { recordDecision, DECISION_REASONS, EXPECTED_BENEFITS } from '../decision-explainer.js';
 import { recordDevctxOperation } from '../missed-opportunities.js';
 import { IGNORED_DIRS, IGNORED_FILE_NAMES, IGNORED_FILE_PATTERNS } from '../config/ignored-paths.js';
+import { extractTechnicalAliases } from '../utils/query-extraction.js';
 import { findPackageEntrypoints } from '../utils/package-entrypoints.js';
 import { createProgressReporter } from '../streaming.js';
 import { ensureIndexReady } from '../index-manager.js';
-import { semanticRankSymbols, semanticRankFiles, buildIndexCorpusIdf, embed, cosineSimilarity } from '../embeddings/index.js';
+import { semanticRankSymbols, semanticRankFiles, buildIndexCorpusIdf, embed, cosineSimilarity, tokenize, getEmbedder } from '../embeddings/index.js';
 import { ACTIVE_SESSION_SCOPE, withStateDbSnapshot } from '../storage/sqlite.js';
 import { getNoiseHints, isGlobalMemoryEnabled, recordNoiseHint } from '../global-memory/store.js';
 
@@ -818,6 +819,7 @@ const applyResponseBudget = (response, maxTokens) => {
   }
 
   delete budgeted.suggestions;
+  delete budgeted.didYouMean;
   delete budgeted.totalFiles;
   delete budgeted.nextSuggestedMaxFiles;
   noteCompaction('suggestions');
@@ -967,7 +969,87 @@ const filterGroupsByKinds = (groups, loadedIndex, indexRoot, kinds) => {
   });
 };
 
-export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, mode, semantic = false, semanticLimit = 8, maxTokens, _indexRoot, _returnAllTopFiles = false, _testForceWalk = false, _testIgnoreSessionSignals = false, progress: enableProgress = false }) => {
+// Candidate-only retrieval must obey the same ignore rules as textual search.
+// The index itself may contain Git-ignored files; do not expose them just
+// because their names/symbols happen to match.
+const visibleIndex = async (index, indexRoot, root, kinds) => {
+  const baseArgs = buildRgBaseArgs();
+  const globs = baseArgs.flatMap((arg, i) => arg === '--glob' ? ['--glob', baseArgs[i + 1]] : []);
+  try {
+    const { stdout } = await execFile(rgPath, ['--files', '--null', ...globs, '.'], {
+      cwd: root, maxBuffer: 16 * 1024 * 1024, timeout: 5000,
+    });
+    const files = Object.create(null);
+    const nameOnlyPaths = [];
+    const kindSet = new Set((kinds ?? []).map(kind => kind.toLowerCase()));
+    for (const rel of stdout.split('\0').filter(Boolean)) {
+      const absolute = path.resolve(root, rel);
+      if (shouldIgnoreFile(absolute)) continue;
+      const key = path.relative(indexRoot, absolute).replace(/\\/g, '/');
+      const entry = Object.hasOwn(index?.files ?? {}, key) ? index.files[key] : null;
+      if (kindSet.size) {
+        const symbols = (entry?.symbols ?? []).filter(symbol => kindSet.has(String(symbol.kind).toLowerCase()));
+        if (symbols.length) files[key] = { ...entry, symbols };
+      } else if (entry) files[key] = entry;
+      else nameOnlyPaths.push(key);
+    }
+    return { ...index, files, nameOnlyPaths };
+  } catch (error) {
+    if (error.code === 1) return { ...index, files: {} };
+    return null;
+  }
+};
+
+const plainQueryWords = query => /^[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+)+$/u.test(query.trim())
+  ? [...new Set(tokenize(query))].filter(word => word.length >= 2).slice(0, 12) : [];
+const coverage = (terms, text) => {
+  const words = new Set(tokenize(text));
+  return terms.filter(word => words.has(word)).length;
+};
+const indexWordCandidates = (index, terms, aliases = []) => {
+  if (!index || terms.length < 2) return { hits: [], suggestions: [] };
+  const hits = [];
+  const suggestions = [];
+  const suggestionTerms = [...new Set([...terms, ...aliases])];
+  for (const [rel, entry] of Object.entries(index.files)) {
+    const basename = path.basename(rel, path.extname(rel));
+    const nameCoverage = coverage(terms, basename);
+    let symbolCoverage = 0;
+    for (const symbol of entry.symbols ?? []) {
+      const count = coverage(terms, symbol.name);
+      symbolCoverage = Math.max(symbolCoverage, count);
+      const hintCoverage = coverage(suggestionTerms, symbol.name);
+      if (hintCoverage >= 2) suggestions.push({ path: rel, symbol: symbol.name, matchedWords: hintCoverage });
+    }
+    const matchedWords = Math.max(nameCoverage, symbolCoverage);
+    if (matchedWords !== terms.length) continue;
+    hits.push({ rel, matchedWords, nameCoverage, symbolCoverage });
+  }
+  for (const rel of index.nameOnlyPaths ?? []) {
+    const nameCoverage = coverage(terms, path.basename(rel, path.extname(rel)));
+    if (nameCoverage === terms.length) hits.push({ rel, matchedWords: nameCoverage, nameCoverage, symbolCoverage: 0, nameOnly: true });
+  }
+  hits.sort((a,b) => b.nameCoverage - a.nameCoverage || b.symbolCoverage - a.symbolCoverage || a.rel.localeCompare(b.rel));
+  suggestions.sort((a,b) => b.matchedWords - a.matchedWords || a.symbol.localeCompare(b.symbol) || a.path.localeCompare(b.path));
+  return { hits: hits.slice(0, 200), suggestions: suggestions.slice(0, 5), truncated: hits.length > 200 };
+};
+
+const addRankedCandidate = (groups, absolute, source, boost, details, query, intent) => {
+  const existing = groups.find(group => group.file === absolute);
+  if (existing) {
+    existing.score += boost;
+    existing.scoreBreakdown = { ...existing.scoreBreakdown, [source]: boost, finalScore: existing.score };
+    existing.whyRanked = details + '; ' + existing.whyRanked;
+    return;
+  }
+  const base = scoreGroup({ file: absolute, count: 0, matches: [] }, query, intent);
+  const score = base.score + boost;
+  groups.push({ file: absolute, count: 0, score, matches: [],
+    boostSource: source, matchedBy: source, scoreBreakdown: { ...base.breakdown, [source]: boost, finalScore: score },
+    whyRanked: details + '; no literal source match' });
+};
+
+export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, mode, semantic, semanticLimit, maxTokens, _indexRoot, _returnAllTopFiles = false, _testForceWalk = false, _testIgnoreSessionSignals = false, progress: enableProgress = false }) => {
   const progress = enableProgress ? createProgressReporter('smart_search') : null;
   const startTime = Date.now();
   const resolvedMode = resolveSearchMode({ mode, semantic });
@@ -1059,6 +1141,72 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
 
   let { groups, breakdown, droppedNoiseHints } = groupMatches(dedupedMatches, query, validIntent, indexHits, graphHits, sessionSignals, noiseHints, indexRoot);
   const normalizedKinds = Array.isArray(kinds) ? kinds.filter((k) => typeof k === 'string' && k.trim()) : null;
+  const warnings = [...(provenance?.warnings ?? [])];
+  if (mode && semantic !== undefined && semantic !== (resolvedMode === 'semantic')) warnings.push('Explicit mode takes precedence over the legacy semantic parameter.');
+  if (semanticLimit !== undefined && resolvedMode !== 'semantic') warnings.push('semanticLimit ignored outside semantic mode.');
+  const queryWords = resolvedMode === 'needle' ? [] : plainQueryWords(query);
+  const scopedIndex = queryWords.length >= 2 || resolvedMode === 'semantic'
+    ? await visibleIndex(loadedIndex, indexRoot, root, normalizedKinds) : null;
+  let wordCandidates = { hits: [], suggestions: [] };
+  if (queryWords.length >= 2) {
+    if (!scopedIndex) warnings.push('Filename and identifier candidates unavailable; using textual search only.');
+    else {
+      wordCandidates = indexWordCandidates(scopedIndex, queryWords, extractTechnicalAliases(query));
+      for (const hit of wordCandidates.hits) {
+        const absolute = path.join(indexRoot, hit.rel);
+        const boost = 100 + 15 * hit.matchedWords + (hit.nameCoverage ? 15 : 0);
+        addRankedCandidate(groups, absolute, hit.nameOnly ? 'filenameWords' : 'identifierWords', boost,
+          `Filename or declared symbol covers ${hit.matchedWords}/${queryWords.length} query words`, query, validIntent);
+      }
+      if (wordCandidates.truncated) warnings.push('Indexed word candidates capped at 200 files.');
+    }
+  }
+
+  const rankGroups = (a,b) => b.score - a.score || b.count - a.count || a.file.localeCompare(b.file);
+  const literalOrder = resolvedMode === 'semantic' ? groups.slice().sort(rankGroups).map(group => group.file) : [];
+  let semanticInfo;
+  let semanticAvailable;
+  let semanticApplied = false;
+  if (resolvedMode === 'semantic') {
+    semanticAvailable = false;
+    const entries = Object.values(scopedIndex?.files ?? {});
+    const symbolCount = entries.reduce((sum, entry) => sum + (entry.symbols?.length ?? 0), 0);
+    if (!scopedIndex || !entries.length) warnings.push('Semantic ranking unavailable: no accessible indexed files.');
+    else if (entries.length > 4000 || symbolCount > 20000) warnings.push('Semantic ranking unavailable: scope exceeds 4000 files or 20000 symbols; narrow cwd.');
+    else {
+      try {
+        const semanticQuery = [query, ...extractTechnicalAliases(query)].join(' ');
+        const idf = buildIndexCorpusIdf(scopedIndex);
+        const symbolRanks = semanticRankSymbols({ query: semanticQuery, index: scopedIndex, limit: semanticLimit ?? 8, idf });
+        const fileRanks = semanticRankFiles({ query: semanticQuery, index: scopedIndex, limit: semanticLimit ?? 8, idf });
+        semanticAvailable = true;
+        semanticInfo = {
+          embedder: getEmbedder().id,
+          symbols: symbolRanks.map(r => ({ score: Number(r.score.toFixed(4)), path: r.path, symbol: r.symbol.name,
+            kind: r.symbol.kind, line: r.symbol.line, matchedBy: 'semantic', whyRanked: 'semantic similarity' })),
+          files: fileRanks.map(r => ({ score: Number(r.score.toFixed(4)), path: r.path, symbols: r.symbolCount,
+            matchedBy: 'semantic', whyRanked: 'semantic similarity' })),
+        };
+        // Exact identifiers keep their strong literal ranking. Conceptual
+        // queries may gain non-literal candidates from the local embedder.
+        if (queryWords.length >= 2 || dedupedMatches.length === 0 || searchMode !== 'exact') {
+          for (const rank of fileRanks.filter(r => r.score >= 0.12)) {
+            addRankedCandidate(groups, path.join(indexRoot, rank.path), 'semantic', Math.round(65 * rank.score),
+              `Local semantic similarity ${rank.score.toFixed(3)}`, query, validIntent);
+            semanticApplied = true;
+          }
+        }
+        if (!semanticApplied) warnings.push('Semantic similarity computed; literal ranking retained or no sufficiently similar candidate.');
+      } catch (err) {
+        semanticAvailable = false;
+        warnings.push(`Semantic ranking unavailable: ${err.message ?? err}`);
+      }
+    }
+  }
+  groups.sort(rankGroups);
+  if (semanticApplied && groups.length === literalOrder.length && groups.every((group, i) => group.file === literalOrder[i])) {
+    warnings.push('Semantic similarity contributed scores, but the file order coincided with balanced ranking.');
+  }
   if (normalizedKinds && normalizedKinds.length > 0) {
     groups = filterGroupsByKinds(groups, loadedIndex, indexRoot, normalizedKinds);
   }
@@ -1106,12 +1254,12 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   );
   let compressedText = manifestCandidates.length
     ? `No literal matches for "${query}". Possible dependency manifests (inspect to verify):\n${manifestCandidates.map(item => path.relative(root, item.file)).join('\n')}`
-    : baseCompactText;
+    : (groups.some(group => group.count === 0) ? `Filename/symbol/similarity candidates (not literal matches):\n${groups.filter(group => group.count === 0).slice(0, 5).map(group => path.relative(root, group.file)).join('\n')}\n${baseCompactText}` : baseCompactText);
   if (validBudget && countTokens(compressedText) > validBudget) {
     compressedText = truncateByTokens(compressedText, validBudget);
   }
   let retrievalConfidence = 'high';
-  if (dedupedMatches.length === 0) retrievalConfidence = manifestCandidates.length ? 'low' : 'none';
+  if (dedupedMatches.length === 0) retrievalConfidence = manifestCandidates.length || groups.length ? 'low' : 'none';
   else if (searchMode === 'terms') retrievalConfidence = 'low';
   else if (searchMode === 'regex') retrievalConfidence = 'medium';
   else if (usedFallback) retrievalConfidence = provenance?.skippedItemsTotal > 0 ? 'low' : 'medium';
@@ -1131,6 +1279,11 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     ...(groups.length > cappedGroups.length ? { totalFiles: groups.length } : {}),
     ...(nextSuggestedMaxFiles ? { nextSuggestedMaxFiles } : {}),
     ...(suggestions.length > 0 ? { suggestions } : {}),
+    ...(warnings.length ? { warnings } : {}),
+    ...(wordCandidates.hits.length ? { wordCandidates: wordCandidates.hits.length } : {}),
+    ...(wordCandidates.suggestions.length && (retrievalConfidence !== 'high' || wordCandidates.hits.length) ? { didYouMean: wordCandidates.suggestions } : {}),
+    ...(resolvedMode === 'semantic' ? { semanticAvailable, semanticApplied, semanticStatus: semanticAvailable ? (semanticApplied ? 'applied' : 'retained_literal_ranking') : 'unavailable' } : {}),
+    ...(semanticInfo ? { semantic: semanticInfo } : {}),
     topFiles: manifestCandidates.length ? manifestCandidates : [...entryCandidates, ...cappedGroups.filter(group => !entryCandidates.some(entry => entry.file === group.file)).map((group) => ({
       file: group.file,
       count: group.count,
@@ -1139,7 +1292,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
       matchedBy: group.matchedBy,
       scoreBreakdown: group.scoreBreakdown,
       whyRanked: group.whyRanked,
-    }))].slice(0, _returnAllTopFiles ? effectiveMaxFiles : Math.min(effectiveMaxFiles, 5)),
+    }))].slice(0, effectiveMaxFiles),
     ...(manifestCandidates.length ? { candidateSource: 'manifest', candidateFiles: manifestCandidates.length } : {}),
     ...(entryCandidates.length ? { entrypointCandidates: entryCandidates.length } : {}),
     matches: compressedText,
@@ -1147,41 +1300,6 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
 
   if (provenance?.fallbackReason) result.searchMode = provenance.fallbackReason;
   if (retrievalConfidence !== 'high') result.retrievalConfidence = retrievalConfidence;
-
-  const shouldIncludeSemanticBlock = resolvedMode === 'semantic'
-    && (dedupedMatches.length === 0 || searchMode !== 'exact');
-
-  if (shouldIncludeSemanticBlock) {
-    try {
-      const index = loadIndexForQuery(root);
-      if (index) {
-        const idf = buildIndexCorpusIdf(index);
-        const symbolRanks = semanticRankSymbols({ query, index, limit: semanticLimit, idf });
-        const fileRanks = semanticRankFiles({ query, index, limit: semanticLimit, idf });
-        result.semantic = {
-          embedder: 'hashing-v1',
-          symbols: symbolRanks.map((r) => ({
-            score: Number(r.score.toFixed(4)),
-            path: r.path,
-            symbol: r.symbol.name,
-            kind: r.symbol.kind,
-            line: r.symbol.line,
-            matchedBy: 'semantic',
-            whyRanked: `semantic similarity (${Number(r.score.toFixed(4))})`,
-          })),
-          files: fileRanks.map((r) => ({
-            score: Number(r.score.toFixed(4)),
-            path: r.path,
-            symbols: r.symbolCount,
-            matchedBy: 'semantic',
-            whyRanked: `semantic similarity (${Number(r.score.toFixed(4))})`,
-          })),
-        };
-      }
-    } catch (err) {
-      result.semanticError = err?.message ?? String(err);
-    }
-  }
 
   const budgetedResult = applyResponseBudget(result, validBudget);
   result = budgetedResult.response;

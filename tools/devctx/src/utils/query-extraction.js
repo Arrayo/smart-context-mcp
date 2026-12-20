@@ -136,6 +136,7 @@ const TECHNICAL_ALIASES = new Map([
   ['caducidad', 'expiration'], ['expiracion', 'expiration'], ['expirado', 'expired'],
   ['acceso', 'access'], ['autenticacion', 'auth'], ['autorizacion', 'authorization'],
   ['usuario', 'user'], ['usuarios', 'user'], ['pedido', 'order'], ['pedidos', 'order'],
+  ['movil', 'mobile'], ['moviles', 'mobile'], ['detalle', 'detail'], ['detalles', 'detail'],
   ['pago', 'payment'], ['pagos', 'payment'], ['factura', 'invoice'], ['facturas', 'invoice'],
   ['contrasena', 'password'], ['registro', 'register'],
   ['cache', 'cache'], ['dependencias', 'dependencies'], ['esquema', 'schema'],
