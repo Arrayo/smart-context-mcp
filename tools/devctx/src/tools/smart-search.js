@@ -1018,7 +1018,7 @@ const visibleIndex = async (index, indexRoot, root, kinds, verifySemantic = fals
       if (shouldIgnoreFile(absolute)) continue;
       const key = path.relative(indexRoot, absolute).replace(/\\/g, '/');
       let entry = Object.hasOwn(index?.files ?? {}, key) ? index.files[key] : null;
-      
+
       if (kindSet.size) {
         const symbols = (entry?.symbols ?? []).filter(symbol => kindSet.has(String(symbol.kind).toLowerCase()));
         if (symbols.length) files[key] = { ...entry, symbols };

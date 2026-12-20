@@ -112,16 +112,26 @@ export const recallProjectLearning = async ({ task, sessionId, scope = projectRo
       }
       const observations = parse(db.prepare('SELECT value FROM meta WHERE key = ?').get(KEY)?.value, []);
       const seen = new Set();
+      const latestByCommand = new Map();
       for (const record of Array.isArray(observations) ? observations : []) {
-        const key = record.command + '|' + record.status;
+        const commandKey = JSON.stringify([record.runner, record.command, record.files ?? []]);
+        if (!latestByCommand.has(commandKey)) latestByCommand.set(commandKey, record);
+        const latest = latestByCommand.get(commandKey);
+        const key = commandKey + '|' + record.status;
         if (seen.has(key)) continue;
         seen.add(key);
         if (!scoped(record.files ?? [])) continue;
         const text = compact([record.command, ...(record.evidence ?? [])].join(' — '));
         const score = relevance(query, text + ' ' + (record.files ?? []).join(' '));
-        if (score >= Math.min(2, query.size)) candidates.push({ score: score + 1,
-          kind: 'observed_test_' + record.status, text, recordedAt: record.recordedAt,
-          verification: 'past_test_run_not_current_verification' });
+        if (score >= Math.min(2, query.size)) {
+          // A recalled older failure must not hide a subsequent successful run
+          // of the same command (or vice versa), even under a small token budget.
+          const superseded = latest.status !== record.status;
+          candidates.push({ score: score + (superseded ? 2 : 1),
+            kind: 'observed_test_' + record.status, text, recordedAt: record.recordedAt,
+            ...(superseded ? { latestObservedRun: { status: latest.status, recordedAt: latest.recordedAt } } : {}),
+            verification: 'past_test_run_not_current_verification' });
+        }
       }
       candidates.sort((a,b) => b.score - a.score || String(b.recordedAt).localeCompare(String(a.recordedAt)));
       const output = [];

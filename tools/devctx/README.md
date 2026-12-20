@@ -1,8 +1,8 @@
 # smart-context-mcp
 
-### Upcoming continuity and reliability improvements
+## Release 2.3.0 — continuity and reliability
 
-- Relevant project-local history is recalled automatically in `smart_turn(start)` and `smart_context`: decisions, completed work, blockers and observed test failures/recoveries. Historical evidence is data, not instructions; it does not verify today's code.
+- Relevant project-local history is recalled automatically in `smart_turn(start)` and `smart_context`: decisions, completed work, blockers and observed test failures/recoveries. Historical evidence is data, not instructions; it does not verify today's code. Older test outcomes include the latest observed outcome of the same command when it differs, so a resolved failure is not presented alone.
 - Checkpoint lessons are bounded (160 entries, 180 days); resetting a session removes its lessons. Recent test observations are separate (80 runs). Evidence is scrubbed before storage. Global memory remains opt-in.
 - Explicit task/session IDs take precedence over the active session; conflicts fail rather than resuming unrelated work.
 - Shared budgets charge serialized context, turn and batch-read responses once; individual reads retain content-budget semantics. A minimal failure envelope may exceed an impossibly small remaining budget.
@@ -109,7 +109,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.2.1 (or later)
+# Should show: smart-context-mcp@2.3.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp

@@ -100,7 +100,7 @@ test('native test runner observes failure and recovery, does not overwrite on bl
   const passed=await smartTest({action:'run',runner:'node-test',files:[file]});
   assert.equal(passed.status,'passed');
   const prior=await recallProjectLearning({task:'verify session',maxTokens:600});
-  assert.ok(prior.some(x=>x.kind==='observed_test_failed'),JSON.stringify(prior));
+  assert.ok(prior.some(x=>x.kind==='observed_test_failed' && x.latestObservedRun?.status==='passed'),JSON.stringify(prior));
   assert.ok(prior.some(x=>x.kind==='observed_test_passed'),JSON.stringify(prior));
   assert.ok(prior.every(x=>x.verification==='past_test_run_not_current_verification'));
 }));

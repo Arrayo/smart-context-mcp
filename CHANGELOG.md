@@ -2,9 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.3.0] - 2026-12-21
 
-- Isolate explicit task identities, fail mismatched requests, and recall bounded project-local checkpoint lessons and observed test outcomes automatically.
+- Isolate explicit task identities, fail mismatched requests, and recall bounded project-local checkpoint lessons and observed test outcomes automatically; retain a newer observed status alongside superseded test failures.
 - Distinguish blocked/unavailable tests from executed failures; support local Node/Vitest/Jest runners, redact persisted observations and report MCP errors.
 - Correct shared response-budget settlement, request-scoped MCP progress and external-versus-internal delivery metrics.
 - Report cross-project read/search coverage and resolve relative dependencies across configured indexes.
