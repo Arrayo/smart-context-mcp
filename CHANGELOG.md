@@ -2,7 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
-## [2.1.0] - Unreleased
+## [2.2.0] - Unreleased
+
+- Enforce serialized response limits for batch reads and context; explicitly reject impossible search budgets.
+- Improve local multilingual technical retrieval and whole-word intent classification; bounded fallback searches and explicit empty-context status.
+- Prefer explicit file paths, exact definitions and appropriate test/config files; demote evaluation artifacts and resolve npm CLI entrypoints with transparent evidence.
+- Add regression tests for budget accuracy, multilingual retrieval, ranking and manifest-based entrypoints.
+
+## [2.1.0] - 2026-12-19
 
 - Fail explicitly outside Git or for invalid refs; honor affected-test refs, report incomplete reviews and distinguish changed files from dry-run proposals.
 - Discover the closest Git root automatically when no explicit root is configured; diagnose missing Git, sampled nested repositories and duplicate versions visible on PATH.
