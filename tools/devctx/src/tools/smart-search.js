@@ -791,8 +791,26 @@ const applyResponseBudget = (response, maxTokens) => {
 
   const finalize = (budgeted, applied) => {
     if (!applied) return { response: budgeted, applied: false };
-    const response = withBudgetMeta(budgeted);
-    if (countResponseTokens(response) <= maxTokens) return { response, applied: true };
+    const withMeta = withBudgetMeta(budgeted);
+    if (countResponseTokens(withMeta) <= maxTokens) return { response: withMeta, applied: true };
+    // Under an extreme budget, prefer a short, honest status envelope to
+    // losing semantic availability or silently returning an empty ranking.
+    const semanticStatus = response.semanticAvailable === undefined ? {} : {
+      semanticAvailable: response.semanticAvailable,
+      semanticApplied: response.semanticApplied,
+      semanticStatus: response.semanticStatus,
+    };
+    const compactMeta = {
+      scope: 'response', maxTokens, actions: ['metadata_compacted', 'results_reduced'],
+      sectionsCompacted: ['semantic', 'responseMetadata'],
+    };
+    const top = response.topFiles?.[0];
+    const compact = { ...semanticStatus, ...(top ? { topFiles: [{ file: top.file, count: top.count, matchedBy: top.matchedBy }] } : { topFiles: [] }),
+      matches: '', budgetApplied: true, budgetDetails: compactMeta };
+    if (top && countResponseTokens(compact) <= maxTokens) return { response: compact, applied: true };
+    const compactError = { success: false, error: 'Response budget too small', ...semanticStatus,
+      topFiles: [], matches: '', budgetApplied: true, budgetDetails: { ...compactMeta, actions: ['metadata_compacted', 'budget_too_small'] } };
+    if (countResponseTokens(compactError) <= maxTokens) return { response: compactError, applied: true };
     const minimal = { success: false, error: 'Response budget too small', topFiles: [], matches: '', budgetApplied: true,
       budgetDetails: { scope: 'response', maxTokens, actions: ['budget_too_small'] } };
     return { response: countResponseTokens(minimal) <= maxTokens ? minimal
@@ -1204,7 +1222,8 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     }
   }
   groups.sort(rankGroups);
-  if (semanticApplied && groups.length === literalOrder.length && groups.every((group, i) => group.file === literalOrder[i])) {
+  const semanticOrderUnchanged = semanticApplied && groups.length === literalOrder.length && groups.every((group, i) => group.file === literalOrder[i]);
+  if (semanticOrderUnchanged) {
     warnings.push('Semantic similarity contributed scores, but the file order coincided with balanced ranking.');
   }
   if (normalizedKinds && normalizedKinds.length > 0) {
@@ -1282,7 +1301,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     ...(warnings.length ? { warnings } : {}),
     ...(wordCandidates.hits.length ? { wordCandidates: wordCandidates.hits.length } : {}),
     ...(wordCandidates.suggestions.length && (retrievalConfidence !== 'high' || wordCandidates.hits.length) ? { didYouMean: wordCandidates.suggestions } : {}),
-    ...(resolvedMode === 'semantic' ? { semanticAvailable, semanticApplied, semanticStatus: semanticAvailable ? (semanticApplied ? 'applied' : 'retained_literal_ranking') : 'unavailable' } : {}),
+    ...(resolvedMode === 'semantic' ? { semanticAvailable, semanticApplied, semanticStatus: semanticAvailable ? (semanticApplied ? (semanticOrderUnchanged ? 'unchanged_order' : 'applied') : 'retained_literal_ranking') : 'unavailable' } : {}),
     ...(semanticInfo ? { semantic: semanticInfo } : {}),
     topFiles: manifestCandidates.length ? manifestCandidates : [...entryCandidates, ...cappedGroups.filter(group => !entryCandidates.some(entry => entry.file === group.file)).map((group) => ({
       file: group.file,

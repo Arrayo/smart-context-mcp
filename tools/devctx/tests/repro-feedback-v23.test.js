@@ -54,7 +54,8 @@ test('A-D: exact and plain-word search, genuine semantic status, explicit affect
   assert.ok(translated.didYouMean.some(s=>s.symbol==='useOrderMobileDetailViewModel'));
   const semantic=await smartSearch({query:'order mobile detail',intent:'implementation',mode:'semantic',maxFiles:30});
   assert.equal(semantic.semanticAvailable,true);
-  assert.equal(semantic.semanticStatus,'applied');
+  assert.ok(['applied', 'unchanged_order'].includes(semantic.semanticStatus));
+  if (semantic.semanticStatus === 'unchanged_order') assert.ok(semantic.warnings.some(w => w.includes('coincided')));
   assert.ok(semantic.semantic.files.some(s=>s.path===hook));
   assert.ok(!semantic.semantic.files.some(s=>s.path.startsWith('private/')));
   const affected=await smartTest({action:'affected',files:[hook]});
