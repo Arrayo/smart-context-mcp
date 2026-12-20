@@ -156,6 +156,7 @@ export const persistMetrics = async (entry) => {
 
     if (!safety.shouldBlock) {
       await importLegacyState();
+      if (getSqliteSafetyPolicy().shouldBlock) return;
 
       await withStateDb((db) => {
         const sessionId = entry.sessionId ?? readActiveSessionIdFromDb(db);

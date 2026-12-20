@@ -1646,7 +1646,7 @@ export const smartSummary = async ({
           updatedAt: session.updatedAt,
         });
 
-        persistMetrics({
+        await persistMetrics({
           tool: 'smart_summary',
           action: 'get',
           sessionId: targetSessionId,
@@ -1876,7 +1876,7 @@ export const smartSummary = async ({
         const rawTokens = countTokens(JSON.stringify(currentSession));
 
         const metrics = buildSummaryMetrics(rawTokens, tokens);
-        persistMetrics({
+        await persistMetrics({
           tool: 'smart_summary',
           action,
           sessionId: targetSessionId,
@@ -1915,7 +1915,7 @@ export const smartSummary = async ({
         const rawTokens = countTokens(JSON.stringify(currentSession));
 
         const metrics2 = buildSummaryMetrics(rawTokens, tokens);
-        persistMetrics({
+        await persistMetrics({
           tool: 'smart_summary',
           action,
           sessionId: targetSessionId,
@@ -1987,7 +1987,7 @@ export const smartSummary = async ({
         updatedAt: savedData.updatedAt,
       });
 
-      persistMetrics({
+      await persistMetrics({
         tool: 'smart_summary',
         action,
         sessionId: targetSessionId,
