@@ -14,7 +14,7 @@ import { findPackageEntrypoints } from '../utils/package-entrypoints.js';
 import { resolveGitRef } from '../utils/git.js';
 import { resolveSafePath } from '../utils/fs.js';
 import { countTokens } from '../tokenCounter.js';
-import { consumeTokenBudget, normalizeTokenBudget, resolveTokenBudgetWindow } from '../utils/task-budget.js';
+import { settleResponseBudget, normalizeTokenBudget, resolveTokenBudgetWindow } from '../utils/task-budget.js';
 import { persistMetrics } from '../metrics.js';
 import { predictContextFiles, recordContextAccess } from '../context-patterns.js';
 import { recordToolUsage } from '../usage-feedback.js';
@@ -55,6 +55,7 @@ import {
   ROLE_BASE_SCORE,
   EVIDENCE_BASE_SCORE,
 } from '../utils/context-scoring.js';
+import { recallProjectLearning } from '../project-learning.js';
 import { expandWithSemantic } from '../semantic/context-expand.js';
 
 const execFile = promisify(execFileCallback);
@@ -403,7 +404,7 @@ const fitContextResponse = (result, limit) => {
     // comparison baseline. Recalculate below in the main tool.
   };
   const fits = () => { updateStats(); return responseTokens(out) <= limit; };
-  for (const key of ['hints', 'graph', 'graphCoverage', 'semantic', 'retrievalFallback']) {
+  for (const key of ['hints', 'priorKnowledge', 'graph', 'graphCoverage', 'semantic', 'retrievalFallback']) {
     delete out[key];
     if (fits()) return out;
   }
@@ -474,8 +475,9 @@ export const smartContext = async ({
       progress,
       startTime,
     });
-    return responseTokens(pathResult) <= effectiveMaxTokens ? pathResult
+    const result = responseTokens(pathResult) <= effectiveMaxTokens ? pathResult
       : { success: false, error: 'Import path response exceeds budget; request fewer hops or increase maxTokens' };
+    return settleResponseBudget(result, { tokenBudget, maxTokens, empty: { context: [] } });
   }
 
   if (!task) {
@@ -1029,8 +1031,10 @@ export const smartContext = async ({
     });
   }
 
+  const priorKnowledge = await recallProjectLearning({ task, scope: root, maxTokens: Math.min(240, Math.floor(effectiveMaxTokens / 10)) });
   const result = {
     success: true,
+    ...(priorKnowledge.length ? { priorKnowledge } : {}),
     task,
     ...(scope ? { workspaceScope: scope } : {}),
     intent: resolvedIntent,
@@ -1072,10 +1076,7 @@ export const smartContext = async ({
 
   if (normalizedTokenBudget) {
     result.taskBudget = normalizedTokenBudget;
-    result.remainingBudget = consumeTokenBudget({
-      tokenBudget: normalizedTokenBudget,
-      usedTokens: totalCompressedTokens,
-    });
+    result.remainingBudget = budgetWindow.remainingBudget;
   }
 
   if (diffSummary) {
@@ -1083,10 +1084,11 @@ export const smartContext = async ({
     result.diffSummary = diffSummary;
   }
 
-  const final = fitContextResponse(result, effectiveMaxTokens);
+  let final = fitContextResponse(result, effectiveMaxTokens);
   const returnedFiles = [...new Set((final.context ?? []).map(item => item.file))];
   const baseline = returnedFiles.slice(0, 5).reduce((sum, file) => sum + (baselineByFile.get(file) ?? 0), 0);
   if (final.stats) final.stats.estimatedBaselineTokens = baseline;
+  final = settleResponseBudget(final, { tokenBudget, maxTokens, compact: fitContextResponse, empty: { context: [] } });
   const compressed = responseTokens(final);
   const saved = Math.max(0, baseline - compressed);
   await persistMetrics({

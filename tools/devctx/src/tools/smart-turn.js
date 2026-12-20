@@ -14,7 +14,8 @@ import { persistMetrics } from '../metrics.js';
 import { runStorageMaintenance } from '../storage/sqlite.js';
 import { PRODUCT_QUALITY_ANALYTICS_KIND } from '../analytics/product-quality.js';
 import { attachSafetyMetadata, buildMutationSafety } from '../utils/mutation-safety.js';
-import { normalizeTokenBudget, peekRemainingBudget } from '../utils/task-budget.js';
+import { normalizeTokenBudget, peekRemainingBudget, settleResponseBudget } from '../utils/task-budget.js';
+import { recallProjectLearning } from '../project-learning.js';
 import { smartContext } from './smart-context.js';
 import { smartMetrics } from './smart-metrics.js';
 import { smartSummary } from './smart-summary.js';
@@ -563,10 +564,12 @@ const startTurn = async ({
     maxTokens,
   });
 
+  if (summaryResult.success === false && (sessionId || taskId)) return { ...summaryResult, phase: 'start' };
+
   let autoCreated = false;
   let isolatedSession = false;
   let previousSessionId = null;
-  if (!summaryResult.found && !summaryResult.ambiguous && ensureSession && hasMeaningfulPrompt(prompt)) {
+  if (!summaryResult.found && !summaryResult.ambiguous && !sessionId && !taskId && ensureSession && hasMeaningfulPrompt(prompt)) {
     const created = await smartSummary({
       action: 'update',
       update: buildAutoCreateUpdate(prompt),
@@ -585,7 +588,7 @@ const startTurn = async ({
 
   let continuity = classifyContinuity({ prompt, summaryResult });
 
-  if (summaryResult.found && shouldIsolateSession({ sessionId, ensureSession, prompt, continuity })) {
+  if (summaryResult.found && !taskId && shouldIsolateSession({ sessionId, ensureSession, prompt, continuity })) {
     const created = await smartSummary({
       action: 'update',
       update: buildAutoCreateUpdate(prompt),
@@ -704,9 +707,12 @@ const startTurn = async ({
   const includeSummary = !minimal || shouldIncludeSummaryInMinimal({ continuity, summaryResult, mutationSafety, autoCreated });
   const includeRefreshedContext = !minimal || shouldIncludeRefreshedContextInMinimal({ continuity, summaryResult, mutationSafety, refreshedContext });
   const includeMessage = !minimal || mutationSafety?.blocked;
+  const priorKnowledge = await recallProjectLearning({ task: prompt, sessionId: effectiveSessionId,
+    scope: selectWorkspaceScope({ root: projectRoot, task: prompt }), maxTokens: minimal ? 160 : 300 });
 
   return attachSafetyMetadata({
     phase: 'start',
+    ...(priorKnowledge.length ? { priorKnowledge } : {}),
     sessionId: effectiveSessionId,
     found: summaryResult.found ?? false,
     autoCreated,
@@ -772,6 +778,7 @@ const endTurn = async ({
     maxTokens,
   });
 
+  if (checkpoint.success === false) return { ...checkpoint, phase: 'end' };
   const effectiveSessionId = checkpoint.sessionId ?? sessionId ?? 'active';
   const mutationSafety = buildMutationSafety(checkpoint.repoSafety);
   const workflowBlocked = Boolean(isWorkflowTrackingEnabled() && mutationSafety?.blocked);
@@ -883,7 +890,7 @@ const endTurn = async ({
   });
 };
 
-export const smartTurn = async ({
+const smartTurnInternal = async ({
   phase,
   sessionId,
   taskId,
@@ -933,4 +940,28 @@ export const smartTurn = async ({
   }
 
   throw new Error('Invalid phase. Valid phases: start, end');
+};
+
+// Keep the identity and checkpoint status when optional orchestration details
+// cannot fit the caller's shared budget.
+export const smartTurn = async (args = {}) => {
+  if (args.phase === 'end' && args.tokenBudget && peekRemainingBudget({ tokenBudget: args.tokenBudget }) < 100) {
+    return { phase: 'end', success: false, error: 'Budget too small for checkpoint acknowledgement; checkpoint not attempted.',
+      checkpoint: { skipped: true }, remainingBudget: peekRemainingBudget({ tokenBudget: args.tokenBudget }) };
+  }
+  const result = await smartTurnInternal(args);
+  const settled = settleResponseBudget(result, { tokenBudget: args.tokenBudget, maxTokens: args.maxTokens,
+    compact: value => ({
+      phase: value.phase, sessionId: value.sessionId, success: value.success,
+      ...(value.error ? { error: value.error } : {}),
+      ...(value.checkpoint ? { checkpoint: { skipped: value.checkpoint.skipped, blocked: value.checkpoint.blocked } } : {}),
+      ...(value.task?.taskId ? { task: { taskId: value.task.taskId } } : {}),
+      ...(value.mutationSafety?.blocked ? { mutationSafety: { blocked: true } } : {}),
+      budgetApplied: true,
+    }),
+  });
+  if (settled.success === false && result.checkpoint && result.success !== false && !result.checkpoint.skipped && !result.checkpoint.blocked) {
+    return { ...settled, phase: 'end', sessionId: result.sessionId, checkpointPersisted: true, error: 'Checkpoint persisted; response budget exhausted.' };
+  }
+  return settled;
 };

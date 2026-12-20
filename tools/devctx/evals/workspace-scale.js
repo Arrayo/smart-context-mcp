@@ -5,6 +5,8 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { selectWorkspaceScope } from '../src/workspace-scope.js';
+import { smartContext } from '../src/tools/smart-context.js';
+import { setProjectRoot } from '../src/utils/runtime-config.js';
 import { buildIndex, buildIndexIncremental, persistIndex, queryIndex } from '../src/index.js';
 
 const count = Number(process.argv[2] ?? 15000);
@@ -32,6 +34,16 @@ try {
   const local = measure(() => buildIndex(scoped.result));
   assert.equal(Object.keys(local.result.files).length, 1);
   assert.equal(queryIndex(local.result, `feature${count - 1}`).length, 1);
+  setProjectRoot(root);
+  process.env.DEVCTX_DISABLE_BACKGROUND_TASKS = 'true';
+  const queryTimes = [];
+  for (let i=0; i<3; i++) {
+    const started = performance.now();
+    const context = await smartContext({ task, maxTokens: 2000, detail: 'minimal' });
+    queryTimes.push(Math.round(performance.now()-started));
+    assert.ok(context.context?.some(item => item.role === 'primary' && item.file === `projects/project-${count - 1}/api.js`), JSON.stringify(context));
+    assert.ok(queryTimes.at(-1) <= Number(process.env.DEVCTX_SCALE_MAX_QUERY_MS || 20000), 'Scoped query exceeded latency gate');
+  }
   const global = measure(() => buildIndex(root));
   assert.equal(Object.keys(global.result.files).length, count);
   assert.equal(queryIndex(global.result, `feature${count - 1}`).length, 1);
@@ -44,7 +56,9 @@ try {
   assert.equal(incremental.result.stats.reindexed, edits);
   assert.equal(incremental.result.stats.unchanged, count - edits);
   assert.equal(queryIndex(incremental.result.index, 'edited').length, edits);
-  console.log(JSON.stringify({ projects: count, setupMs, routeMs: scoped.ms, scopedIndexMs: local.ms,
+  const peakRssMiB = Math.round(process.resourceUsage().maxRSS / 1024);
+  assert.ok(peakRssMiB <= Number(process.env.DEVCTX_SCALE_MAX_RSS_MIB || 1536), 'Workspace exceeded memory gate');
+  console.log(JSON.stringify({ queryTimes, projects: count, setupMs, routeMs: scoped.ms, scopedIndexMs: local.ms,
     globalIndexMs: global.ms, incrementalMs: incremental.ms, ...incremental.result.stats,
-    peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024) }, null, 2));
+    peakRssMiB }, null, 2));
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

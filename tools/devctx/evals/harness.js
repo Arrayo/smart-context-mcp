@@ -155,7 +155,7 @@ const evaluateContext = async (task, root) => {
       primaryPreviewRecall: expectedSymbols.length > 0 ? +(primaryPreviewHits.length / expectedSymbols.length).toFixed(3) : null,
       primaryUsefulPreview: primaryPreviewHits.length > 0,
       latencyMs,
-      pass: expectedNorm.length === 0 || hits.length > 0,
+      pass: result.success !== false && (expectedNorm.length === 0 ? contextFiles.length === 0 : hits.length > 0 && primaryHit),
     };
   } catch {
     return {
@@ -466,6 +466,7 @@ const run = async () => {
 run().then((summary) => {
   if (process.argv.includes('--strict') && (
     summary.failed > 0
+    || summary.retrievalHonesty < 0.95
     || (summary.contextMetrics && summary.contextMetrics.contextPassed !== summary.contextMetrics.contextTotal)
   )) process.exitCode = 1;
 }).catch((err) => {

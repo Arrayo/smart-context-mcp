@@ -1,3 +1,6 @@
+import { countTokens } from '../tokenCounter.js';
+import { projectRoot } from './runtime-config.js';
+
 export const normalizeTokenBudget = (value) => {
   if (Number.isFinite(value) && value >= 1) {
     return { maxTokens: Math.floor(value), shared: false };
@@ -40,8 +43,8 @@ const sharedTaskBudgets = new Map();
 const getSharedBudgetKey = (tokenBudget, fallbackKey = null) => {
   const normalized = normalizeTokenBudget(tokenBudget);
   if (!normalized?.shared) return null;
-  if (normalized.id) return normalized.id;
-  if (typeof fallbackKey === 'string' && fallbackKey.trim()) return fallbackKey.trim();
+  if (normalized.id) return JSON.stringify([projectRoot, normalized.id]);
+  if (typeof fallbackKey === 'string' && fallbackKey.trim()) return JSON.stringify([projectRoot, fallbackKey.trim()]);
   return null;
 };
 
@@ -52,7 +55,7 @@ const ensureSharedBudgetState = (normalizedTokenBudget, fallbackKey = null) => {
   }
 
   const existing = sharedTaskBudgets.get(sharedKey);
-  if (!existing || existing.maxTokens !== normalizedTokenBudget.maxTokens) {
+  if (!existing) {
     const next = {
       maxTokens: normalizedTokenBudget.maxTokens,
       remainingBudget: normalizedTokenBudget.maxTokens,
@@ -79,7 +82,7 @@ export const resolveTokenBudgetWindow = ({ maxTokens, tokenBudget, fallbackKey =
   }
 
   const { sharedKey, state } = ensureSharedBudgetState(normalized, fallbackKey);
-  const remainingBudget = sharedKey ? state.remainingBudget : normalized.maxTokens;
+  const remainingBudget = sharedKey ? Math.min(state.remainingBudget, normalized.maxTokens) : normalized.maxTokens;
   const effectiveMaxTokens = baseMaxTokens == null
     ? remainingBudget
     : Math.min(baseMaxTokens, remainingBudget);
@@ -114,3 +117,37 @@ export const consumeTokenBudget = ({ tokenBudget, usedTokens = 0, fallbackKey = 
 };
 
 export const clearTaskBudgets = () => sharedTaskBudgets.clear();
+
+// Settle at the delivery boundary, synchronously, against the latest remaining
+// allowance. A minimal error envelope is the documented exception for tiny budgets.
+export const settleResponseBudget = (result, { tokenBudget, maxTokens, compact, empty = {} } = {}) => {
+  const window = resolveTokenBudgetWindow({ tokenBudget, maxTokens });
+  if (!window.normalized) return result;
+  const limit = window.effectiveMaxTokens;
+  const remaining = window.remainingBudget;
+  const tokens = value => countTokens(JSON.stringify(value));
+  const decorate = value => ({ ...value, taskBudget: window.normalized, remainingBudget: remaining });
+  let value = decorate(result);
+  if (tokens(value) > limit && compact && limit > 0) value = decorate(compact(value, limit));
+  if (tokens(value) > limit) value = decorate({ success: false, error: 'Response budget exhausted or too small', ...empty });
+  if (tokens(value) > limit) {
+    consumeTokenBudget({ tokenBudget, usedTokens: limit });
+    return { ...value, remainingBudget: Math.max(0, remaining - limit), budgetApplied: true };
+  }
+  // Stabilize the token count including the balance field. Reserve the largest
+  // observed count to avoid a digit-boundary undercharge.
+  let used = tokens(value);
+  for (let i = 0; i < 4; i++) {
+    value.remainingBudget = Math.max(0, remaining - used);
+    const next = tokens(value);
+    if (next <= used) break;
+    used = next;
+  }
+  if (used > limit) {
+    consumeTokenBudget({ tokenBudget, usedTokens: limit });
+    return { success: false, error: 'Response budget too small', ...empty,
+      taskBudget: window.normalized, remainingBudget: Math.max(0, remaining - limit) };
+  }
+  value.remainingBudget = consumeTokenBudget({ tokenBudget, usedTokens: used });
+  return value;
+};

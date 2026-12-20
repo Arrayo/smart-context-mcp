@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { scrubContent } from './global-memory/scrub.js';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
@@ -117,7 +120,34 @@ const appendLegacyMetricsFile = async (entry) => {
   await rotateIfNeeded(filePath);
 };
 
+const metricRequests = new AsyncLocalStorage();
+export const withMetricRequest = async (tool, fn) => {
+  const request = { id: randomUUID(), tool, baseline: null };
+  return metricRequests.run(request, async () => {
+    const started = Date.now();
+    const result = await fn();
+    const text = (result?.content ?? []).filter(item => item.type === 'text').map(item => item.text ?? '').join('');
+    const compressedTokens = countTokens(text);
+    const rawTokens = request.baseline?.rawTokens ?? 0;
+    const comparable = rawTokens > 0 && !result?.isError;
+    await persistMetrics({ tool, action: 'delivery', rawTokens, compressedTokens,
+      savedTokens: comparable ? rawTokens - compressedTokens : 0,
+      savingsPct: comparable ? (rawTokens - compressedTokens) / rawTokens * 100 : 0,
+      metadata: { origin: 'delivery', requestId: request.id, baselineKnown: comparable,
+        theoretical: true, baseline: request.baseline?.metadata?.baseline ?? 'tool-specific-estimate',
+        latencyMs: Date.now() - started, error: !!result?.isError }, timestamp: new Date().toISOString() });
+    return result;
+  });
+};
+
 export const persistMetrics = async (entry) => {
+  const request = metricRequests.getStore();
+  if (request && entry.metadata?.origin !== 'delivery') {
+    const rootTool = request.tool === 'smart_resume' ? 'smart_turn' : request.tool;
+    if (entry.tool === rootTool && Number(entry.rawTokens) > 0) request.baseline = entry;
+    entry = { ...entry, metadata: { ...entry.metadata, origin: 'internal', requestId: request.id } };
+  }
+  if (typeof entry.target === 'string') entry = { ...entry, target: scrubContent(entry.target) };
   let enrichedEntry = entry;
 
   try {
@@ -126,6 +156,7 @@ export const persistMetrics = async (entry) => {
 
     if (!safety.shouldBlock) {
       await importLegacyState();
+      if (getSqliteSafetyPolicy().shouldBlock) return;
 
       await withStateDb((db) => {
         const sessionId = entry.sessionId ?? readActiveSessionIdFromDb(db);
@@ -209,7 +240,13 @@ export const aggregateMetrics = (entries) => {
   let savedTokens = 0;
   let overheadTokens = 0;
 
-  for (const entry of entries) {
+  const delivered = entries.filter(entry => entry.metadata?.origin === 'delivery');
+  const internalEvents = entries.filter(entry => entry.metadata?.origin === 'internal').length;
+  const legacyCount = entries.length - delivered.length - internalEvents;
+  const comparable = delivered.filter(entry => entry.metadata?.baselineKnown);
+  const signedDelta = comparable.reduce((sum, entry) => sum + Number(entry.rawTokens ?? 0) - getCompressedTokens(entry), 0);
+  const counted = entries.filter(entry => entry.metadata?.origin !== 'internal');
+  for (const entry of counted) {
     const tool = entry.tool ?? 'unknown';
     const compressedTokensForEntry = getCompressedTokens(entry);
     const savedTokensForEntry = getSavedTokens(entry, compressedTokensForEntry);
@@ -280,7 +317,10 @@ export const aggregateMetrics = (entries) => {
     }));
 
   return {
-    count: entries.length,
+    count: counted.length,
+    delivery: { calls: delivered.length, tokens: delivered.reduce((sum, entry) => sum + getCompressedTokens(entry), 0),
+      comparableCalls: comparable.length, signedEstimatedSavings: signedDelta, internalEvents, legacyCount,
+      note: 'Response text tokens, not provider billing; estimates exclude internal operations.' },
     rawTokens,
     compressedTokens,
     savedTokens,
