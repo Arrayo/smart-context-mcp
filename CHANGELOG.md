@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [2.2.1] - 2026-12-20
 
+- Make CLI help/version non-blocking and align package metadata with the existing Node.js 22+ runtime guard.
+
 - Retrieve plain-word filename and declared-symbol candidates without requiring literal text matches; rank by word coverage and provide bounded symbol suggestions.
 - Report actual local similarity usage, unchanged and unavailable rankings; surface conflicting or unused search options.
 - Honor explicit affected-test file targets and identify unused action parameters.

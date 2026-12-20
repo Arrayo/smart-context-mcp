@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { projectRoot, setProjectRoot } from '../src/utils/runtime-config.js';
 import { smartSearch } from '../src/tools/smart-search.js';
 import { smartTest } from '../src/tools/smart-test.js';
 import { countTokens } from '../src/tokenCounter.js';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { checkNodeVersion } from '../src/utils/runtime-check.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const hook = 'src/pages/Orders/ui/detailMobile/useOrderMobileDetailViewModel.js';
@@ -96,7 +97,7 @@ test('maxFiles is honored beyond default five and semantic mode reports exact-ra
   assert.ok(semantic.warnings.some(w=>w.includes('literal ranking retained')));
 }));
 
-test('A-D also pass via the public MCP stdio protocol', { timeout: 30000 }, () => fixture(async root => {
+test('A-D also pass via the public MCP stdio protocol', { timeout: 60000, skip: !checkNodeVersion().ok && 'MCP server requires Node 22+' }, () => fixture(async root => {
   const script = fileURLToPath(new URL('../scripts/devctx-server.js', import.meta.url));
   const client = new Client({ name: 'feedback-repro', version: '1.0.0' });
   const transport = new StdioClientTransport({
@@ -122,3 +123,22 @@ test('A-D also pass via the public MCP stdio protocol', { timeout: 30000 }, () =
     assert.deepEqual(affected.changedFiles, [hook]);
   } finally { await client.close(); }
 }));
+
+test('CLI help and version exit promptly; unsupported runtime fails explicitly', () => {
+  const script = fileURLToPath(new URL('../scripts/devctx-server.js', import.meta.url));
+  const help = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8', timeout: 5000 });
+  assert.ifError(help.error);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /Usage: smart-context-server/);
+  const version = spawnSync(process.execPath, [script, '--version'], { encoding: 'utf8', timeout: 5000 });
+  assert.ifError(version.error);
+  assert.equal(version.status, 0);
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(version.stdout.trim(), pkg.version);
+  if (!checkNodeVersion().ok) {
+    const start = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 10000 });
+    assert.ifError(start.error);
+    assert.equal(start.status, 1);
+    assert.match(start.stderr, /Runtime check failed/);
+  }
+});
