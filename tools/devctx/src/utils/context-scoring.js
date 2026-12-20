@@ -40,7 +40,14 @@ const PRIMARY_PATH_HINT_MAP = [
   { test: /\b(container|docker|image|deploy|deployment)\b/, hints: ['dockerfile', 'docker'] },
 ];
 
-const TEST_FILE_RE = /(^|\/)(tests?|__tests__)\//;
+const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|__mocks__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/;
+const AUXILIARY_PATH_RE = /(?:^|\/)(?:evals?\/(?:corpus|results|fixtures)|coverage|fixtures)(?:\/|$)/;
+const DOC_FILE_RE = /\.(?:md|mdx|rst|txt)$/;
+const sourceBias = (rel, intent) => {
+  if (AUXILIARY_PATH_RE.test(rel)) return -95;
+  if (DOC_FILE_RE.test(rel) && !['docs', 'config'].includes(intent)) return -40;
+  return /(?:^|\/)src\//.test(rel) ? 10 : 0;
+};
 const QUERY_TOKEN_RE = /[a-zA-Z0-9_]+/g;
 
 const STOP_WORDS = new Set([
@@ -181,7 +188,8 @@ export const buildSymbolPreviews = (entries = [], matchedSymbols = [], { include
 
   for (const candidate of candidates) {
     const isMatched = matchedSet.has(candidate.name.toLowerCase());
-    if (isMatched || HIGH_SIGNAL_PREVIEW_KINDS.has(candidate.kind)) prioritized.push(candidate);
+    if (isMatched) prioritized.unshift(candidate);
+    else if (HIGH_SIGNAL_PREVIEW_KINDS.has(candidate.kind)) prioritized.push(candidate);
     else secondary.push(candidate);
   }
 
@@ -263,11 +271,12 @@ export const computePrimarySignal = (candidate, intent) => {
     if (evidence.type === 'symbolDetail') score += (evidence.symbols?.length ?? 0) * 12;
   }
 
-  score += (candidate.matchedSymbols?.length ?? 0) * 12;
+  score += (candidate.matchedSymbols?.length ?? 0) * (intent === 'tests' ? 12 : 65);
+  score += sourceBias(relLower, intent);
 
   if (TEST_FILE_RE.test(relLower)) {
     score += intent === 'tests' ? 10 : -60;
-  } else if (relLower.startsWith('src/')) {
+  } else if (/(?:^|\/)src\//.test(relLower)) {
     score += 10;
   }
 
@@ -300,10 +309,10 @@ export const scorePrimarySeed = (seed, task, intent) => {
   const basename = path.basename(relLower, path.extname(relLower));
   const pathTokens = new Set(tokenizePath(relLower));
   const pathHints = extractPrimaryPathHints(task);
-  let score = 0;
+  let score = sourceBias(relLower, intent);
 
   for (const evidence of seed.evidence ?? []) {
-    if (evidence.type === 'entryFile') { score += 100; continue; }
+    if (evidence.type === 'entryFile') { score += 400; continue; }
     if (evidence.type !== 'searchHit') continue;
     score += Math.max(0, 40 - ((evidence.rank ?? 1) - 1) * 8);
     if (!evidence.query) continue;
@@ -339,9 +348,11 @@ export const scorePrimarySeed = (seed, task, intent) => {
     score -= 10;
   }
 
-  if (intent === 'implementation' && relLower.startsWith('src/')) score += 10;
-  if ((intent === 'debug' || intent === 'review') && relLower.startsWith('src/')) score += 8;
-  if (hintHits > 0 && relLower.startsWith('src/')) score += 6;
+  if (intent === 'config' && /(?:^|\/)package\.json$/.test(relLower) && /\b(?:package|manifest|npm)\b/i.test(task)) score += 85;
+  if (intent === 'tests' && TEST_FILE_RE.test(relLower) && /\b(?:suite|suites|test|tests|spec|specs)\b/i.test(task)) score += 30;
+  if (intent === 'implementation' && /(?:^|\/)src\//.test(relLower)) score += 10;
+  if ((intent === 'debug' || intent === 'review') && /(?:^|\/)src\//.test(relLower)) score += 8;
+  if (hintHits > 0 && /(?:^|\/)src\//.test(relLower)) score += 6;
 
   return score;
 };

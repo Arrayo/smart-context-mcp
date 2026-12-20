@@ -1,13 +1,47 @@
 import { smartRead } from './smart-read.js';
 import { countTokens } from '../tokenCounter.js';
 
+const serializedTokens = value => countTokens(JSON.stringify(value));
+
 export const smartReadBatch = async ({ files, maxTokens, tokenBudget, includeMetrics = false }) => {
   const results = [];
   let totalTokens = 0;
-  let filesSkipped = 0;
-  let budgetStoppedAt = null;
+  const limit = Number.isFinite(maxTokens) && maxTokens >= 1 ? Math.floor(maxTokens) : null;
 
-  for (const item of files) {
+  const responseFor = (items, tokens, stopped = false) => {
+    const filesSkipped = stopped ? files.length - items.length : 0;
+    return {
+      results: items,
+      metrics: { totalTokens: tokens, filesRead: items.length, filesSkipped },
+      ...(stopped ? {
+        budgetApplied: true,
+        budgetDetails: {
+          scope: 'batch', maxTokens: limit, actions: ['batch_stopped_early'],
+          filesRead: items.length, filesSkipped, stopReason: 'batch_token_limit',
+          ...(files[items.length] ? { stoppedBefore: files[items.length].path } : {}),
+        },
+      } : {}),
+      ...(tokenBudget ? { taskBudget: tokenBudget } : {}),
+    };
+  };
+
+  const stop = () => {
+    const full = responseFor(results, totalTokens, true);
+    if (!limit || serializedTokens(full) <= limit) return full;
+    const compact = { results, metrics: full.metrics, budgetApplied: true,
+      budgetDetails: { scope: 'batch', maxTokens: limit, actions: ['batch_stopped_early'] } };
+    if (serializedTokens(compact) <= limit) return compact;
+    return { success: false, error: 'Response budget too small', results: [] };
+  };
+
+  for (const [index, item] of files.entries()) {
+    // Reserve room for metadata and preserve the global limit on the first read.
+    const overhead = limit === null ? 0 : serializedTokens(responseFor(results, totalTokens, true)) + 36;
+    const remaining = limit === null ? null : limit - overhead;
+    if (remaining !== null && remaining <= 0) return stop();
+    const itemLimit = remaining === null ? item.maxTokens : Math.min(item.maxTokens ?? remaining, remaining);
+
+    let entry;
     try {
       const readResult = await smartRead({
         filePath: item.path,
@@ -15,75 +49,57 @@ export const smartReadBatch = async ({ files, maxTokens, tokenBudget, includeMet
         symbol: item.symbol,
         startLine: item.startLine,
         endLine: item.endLine,
-        maxTokens: item.maxTokens,
+        maxTokens: itemLimit,
         tokenBudget,
         includeMetrics,
       });
 
       if (readResult.error) {
-        results.push({
-          filePath: item.path,
-          mode: item.mode ?? 'outline',
-          error: readResult.error,
-        });
-        continue;
+        entry = { filePath: item.path, mode: item.mode ?? 'outline', error: readResult.error };
+      } else {
+        entry = {
+          filePath: readResult.filePath,
+          mode: readResult.mode,
+          parser: readResult.parser,
+          truncated: readResult.truncated,
+          content: readResult.content,
+          ...(includeMetrics && readResult.metrics ? { metrics: readResult.metrics } : {}),
+          ...(readResult.indexHint !== undefined ? { indexHint: readResult.indexHint } : {}),
+          ...(readResult.chosenMode ? { chosenMode: readResult.chosenMode } : {}),
+          ...(readResult.budgetApplied ? { budgetApplied: true, budgetDetails: readResult.budgetDetails } : {}),
+        };
       }
-
-      const itemTokens = countTokens(readResult.content);
-
-      if (maxTokens && totalTokens + itemTokens > maxTokens && results.length > 0) {
-        filesSkipped = files.length - results.length;
-        budgetStoppedAt = item.path;
-        break;
-      }
-
-      results.push({
-        filePath: readResult.filePath,
-        mode: readResult.mode,
-        parser: readResult.parser,
-        truncated: readResult.truncated,
-        content: readResult.content,
-        ...(includeMetrics && readResult.metrics ? { metrics: readResult.metrics } : {}),
-        ...(readResult.indexHint !== undefined ? { indexHint: readResult.indexHint } : {}),
-        ...(readResult.chosenMode ? { chosenMode: readResult.chosenMode } : {}),
-        ...(readResult.budgetApplied ? { budgetApplied: true, budgetDetails: readResult.budgetDetails } : {}),
-      });
-
-      totalTokens += itemTokens;
     } catch (err) {
-      results.push({
-        filePath: item.path,
-        mode: item.mode ?? 'outline',
-        error: err.message || 'Failed to read file',
-      });
+      entry = { filePath: item.path, mode: item.mode ?? 'outline', error: err.message || 'Failed to read file' };
     }
-  }
-
-  const response = {
-    results,
-    metrics: {
-      totalTokens,
-      filesRead: results.length,
-      filesSkipped,
-    },
-  };
-
-  if (maxTokens && filesSkipped > 0) {
-    response.budgetApplied = true;
-    response.budgetDetails = {
-      scope: 'batch',
-      maxTokens,
-      actions: ['batch_stopped_early'],
-      filesRead: results.length,
-      filesSkipped,
-      stopReason: 'batch_token_limit',
-      ...(budgetStoppedAt ? { stoppedBefore: budgetStoppedAt } : {}),
+    const fits = candidate => {
+      const tokens = totalTokens + countTokens(candidate.content ?? '');
+      return limit === null || serializedTokens(responseFor([...results, candidate], tokens, index < files.length - 1)) <= limit;
     };
+    if (!fits(entry)) {
+      if (typeof entry.content !== 'string') return stop();
+      // Keep useful code in the first item even when per-file diagnostics
+      // would overflow the batch. The outer envelope remains authoritative.
+      const content = entry.content;
+      const compact = { filePath: entry.filePath, mode: entry.mode, parser: entry.parser,
+        truncated: true, budgetApplied: true, content: '' };
+      if (!fits(compact)) return stop();
+      let low = 0;
+      let high = content.length;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (fits({ ...compact, content: content.slice(0, mid) })) low = mid;
+        else high = mid - 1;
+      }
+      compact.content = content.slice(0, low);
+      const lastLine = compact.content.lastIndexOf('\n');
+      if (lastLine > 0 && low < content.length) compact.content = compact.content.slice(0, lastLine);
+      if (!compact.content || !fits(compact)) return stop();
+      entry = compact;
+    }
+    results.push(entry);
+    totalTokens += countTokens(entry.content ?? '');
   }
 
-  if (tokenBudget) {
-    response.taskBudget = tokenBudget;
-  }
-
-  return response;
+  return responseFor(results, totalTokens);
 };

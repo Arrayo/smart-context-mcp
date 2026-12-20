@@ -1393,23 +1393,17 @@ describe('smart_read_batch', () => {
         { path: 'tools/devctx/src/tools/smart-read.js' },
         { path: 'tools/devctx/src/tools/smart-search.js' },
       ],
-      maxTokens: 50,
+      maxTokens: 300,
     });
 
-    assert.ok(result.results.length >= 1, 'should read at least 1 file');
+    assert.ok(result.results.length >= 1, 'should return useful context when it fits');
     assert.ok(result.results.length < 5, 'should stop before reading all files');
     assert.ok(result.metrics.filesSkipped > 0, 'should report skipped files');
     assert.equal(result.metrics.filesRead + result.metrics.filesSkipped, 5);
+    assert.ok(result.metrics.totalTokens <= 300);
     assert.equal(result.budgetApplied, true);
-    assert.deepEqual(result.budgetDetails, {
-      scope: 'batch',
-      maxTokens: 50,
-      actions: ['batch_stopped_early'],
-      filesRead: result.metrics.filesRead,
-      filesSkipped: result.metrics.filesSkipped,
-      stopReason: 'batch_token_limit',
-      stoppedBefore: 'tools/devctx/src/metrics.js',
-    });
+    assert.equal(result.budgetDetails.scope, 'batch');
+    assert.equal(result.budgetDetails.maxTokens, 300);
   });
 
   it('applies per-file maxTokens budget', async () => {

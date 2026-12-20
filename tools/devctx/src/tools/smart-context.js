@@ -10,6 +10,7 @@ import { selectWorkspaceScope } from '../workspace-scope.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { buildPathsResult } from '../graph-paths.js';
 import { projectRoot } from '../utils/paths.js';
+import { findPackageEntrypoints } from '../utils/package-entrypoints.js';
 import { resolveGitRef } from '../utils/git.js';
 import { resolveSafePath } from '../utils/fs.js';
 import { countTokens } from '../tokenCounter.js';
@@ -31,6 +32,7 @@ import {
   inferIntent,
   extractSymbolCandidates,
   extractSearchQueries,
+  extractTechnicalAliases,
   extractExpandedQueries,
   extractFallbackSearchQuery,
   extractKeywordQueries,
@@ -384,6 +386,61 @@ const runPathsMode = async ({ from, to, maxHops, directed, progress, startTime }
   };
 };
 
+// A content budget is not a response budget: graph, hints, signatures and
+// diagnostics also occupy the client context. Compact optional metadata before
+// sacrificing the primary code, then explicitly fail if even the envelope cannot fit.
+const responseTokens = value => countTokens(JSON.stringify(value));
+const fitContextResponse = (result, limit) => {
+  if (!Number.isFinite(limit) || limit < 1 || responseTokens(result) <= limit) return result;
+  const out = { ...result, context: result.context?.map(item => ({ ...item })) ?? [],
+    ...(result.stats ? { stats: { ...result.stats } } : {}),
+    budgetDetails: { scope: 'response', maxTokens: limit, actions: ['metadata_compacted'] } };
+  const updateStats = () => {
+    if (!out.stats) return;
+    out.stats.filesIncluded = new Set(out.context.map(item => item.file)).size;
+    out.stats.totalTokens = responseTokens(out.context);
+    // If file retrieval is dropped from the response, don't keep a larger
+    // comparison baseline. Recalculate below in the main tool.
+  };
+  const fits = () => { updateStats(); return responseTokens(out) <= limit; };
+  for (const key of ['hints', 'graph', 'graphCoverage', 'semantic', 'retrievalFallback']) {
+    delete out[key];
+    if (fits()) return out;
+  }
+  for (const item of out.context) {
+    for (const key of ['evidence', 'whyIncluded', 'symbolPreviews', 'symbolSignatures', 'symbols']) {
+      delete item[key];
+    }
+  }
+  if (fits()) return out;
+  // Under pressure, keep symbol code with the existing primary instead of
+  // paying for two file envelopes or leaving a dangling omission marker.
+  for (const detail of out.context.filter(item => item.role === 'symbolDetail')) {
+    const primary = out.context.find(item => item.file === detail.file && item.role === 'primary');
+    if (!primary || !detail.content) continue;
+    if (!primary.content || primary.content === '(omitted — see symbolDetail)') {
+      primary.content = detail.content;
+      out.context.splice(out.context.indexOf(detail), 1);
+    }
+  }
+  if (fits()) return out;
+  out.budgetDetails.actions.push('results_reduced');
+  // Drop least useful related files first; keep the primary and its symbol
+  // detail while there is room.
+  while (out.context.length > 1) {
+    const idx = out.context.findLastIndex(item => !['primary', 'symbolDetail'].includes(item.role));
+    out.context.splice(idx >= 0 ? idx : out.context.length - 1, 1);
+    if (fits()) return out;
+  }
+  for (const item of out.context) {
+    if (item.content) delete item.content;
+  }
+  if (fits()) return out;
+  const minimal = { success: false, error: 'Response budget too small', context: [],
+    budgetDetails: { scope: 'response', maxTokens: limit, actions: ['budget_too_small'] } };
+  return responseTokens(minimal) <= limit ? minimal : { success: false, error: 'Response budget too small', context: [] };
+};
+
 export const smartContext = async ({
   task,
   intent,
@@ -409,7 +466,7 @@ export const smartContext = async ({
     if (progress) {
       progress.report({ phase: 'paths', from: paths.from, to: paths.to });
     }
-    return runPathsMode({
+    const pathResult = await runPathsMode({
       from: paths.from,
       to: paths.to,
       maxHops: pathMaxHops,
@@ -417,6 +474,8 @@ export const smartContext = async ({
       progress,
       startTime,
     });
+    return responseTokens(pathResult) <= effectiveMaxTokens ? pathResult
+      : { success: false, error: 'Import path response exceeds budget; request fewer hops or increase maxTokens' };
   }
 
   if (!task) {
@@ -444,6 +503,7 @@ export const smartContext = async ({
 
   let primarySeeds = [];
   let searchIndexFreshness;
+  let retrievalFallback = null;
   let diffSummary = null;
   let prefetchResult = null;
 
@@ -518,6 +578,7 @@ export const smartContext = async ({
       ...literalPatterns,
       ...expandedQueries,
       ...queries,
+      ...extractTechnicalAliases(task),
       ...fallbackKeywords,
       extractFallbackSearchQuery(task),
     ]).slice(0, 6);
@@ -525,17 +586,31 @@ export const smartContext = async ({
       progress.report({ phase: 'searching', queries: queryCandidates.length });
     }
     
-    const searchResults = await Promise.all(
-      queryCandidates.map((query) => smartSearch({ query, cwd: '.', _indexRoot: root, intent: resolvedIntent,
+    const runQueries = candidates => Promise.all(
+      candidates.map((query) => smartSearch({ query, cwd: '.', _indexRoot: root, intent: resolvedIntent,
         ...(literalPatterns.includes(query) ? { mode: 'needle' } : {}),
       }))
     );
+    const searchResults = await runQueries(queryCandidates);
+    // Try the unused technical terms only if the initial search found no
+    // usable files. Keep the extra work bounded and preserve exact evidence.
+    const noInitialHits = !searchResults.some(result => result.topFiles?.length);
+    const onlyLowConfidence = searchResults.every(result => !result.topFiles?.length || ['low', 'none'].includes(result.retrievalConfidence));
+    if (noInitialHits || onlyLowConfidence) {
+      const remaining = uniqueList([...extractTechnicalAliases(task), ...fallbackKeywords])
+        .filter(query => !queryCandidates.includes(query)).slice(0, 4);
+      if (remaining.length) {
+        retrievalFallback = { reason: noInitialHits ? 'no_initial_hits' : 'low_confidence', queries: remaining };
+        queryCandidates.push(...remaining);
+        searchResults.push(...await runQueries(remaining));
+      }
+    }
     const seedMap = new Map();
 
     for (let queryIdx = 0; queryIdx < searchResults.length; queryIdx++) {
       const searchResult = searchResults[queryIdx];
       const query = queryCandidates[queryIdx];
-      for (let rankIdx = 0; rankIdx < Math.min(searchResult.topFiles.length, 5); rankIdx++) {
+      for (let rankIdx = 0; rankIdx < Math.min(searchResult.topFiles?.length ?? 0, 5); rankIdx++) {
         const file = searchResult.topFiles[rankIdx];
         const rel = path.relative(root, file.file).replace(/\\/g, '/');
         const existing = seedMap.get(rel);
@@ -567,10 +642,34 @@ export const smartContext = async ({
       }
     }
 
+    if (/\b(?:entry[ -]?point|punto de entrada|main executable)\b/i.test(task)) {
+      const manifests = [...seedMap.values()].filter(seed => path.basename(seed.rel) === 'package.json').map(seed => seed.absPath);
+      const entrypoints = findPackageEntrypoints({ root, manifests: [path.join(root, 'package.json'), ...manifests], query: task, allowGeneric: true });
+      // Only promote an unambiguous entrypoint; otherwise keep normal results.
+      if (entrypoints.length === 1) {
+        const absPath = entrypoints[0];
+        const rel = path.relative(root, absPath).replace(/\\/g, '/');
+        seedMap.set(rel, { rel, absPath, evidence: [{ type: 'entryFile' }], queryIdx: -1, rankIdx: -1 });
+      }
+    }
+
     primarySeeds = [...seedMap.values()]
       .sort((a, b) => a.queryIdx - b.queryIdx || a.rankIdx - b.rankIdx || a.rel.localeCompare(b.rel))
       .map(({ queryIdx: _queryIdx, rankIdx: _rankIdx, ...seed }) => seed);
     searchIndexFreshness = mergeIndexFreshness(searchResults.map((result) => result.indexFreshness));
+  }
+
+  if (!entryFile && !diff) {
+    const mentioned = task.match(/(?:[\w.-]+\/)+[\w.-]+\.[a-zA-Z0-9]+/g) ?? [];
+    for (const candidate of mentioned.slice(0, 3)) {
+      try {
+        const abs = resolveSafePath(candidate, projectRoot);
+        if (fs.statSync(abs).isFile() && (!scope || abs.startsWith(root + path.sep))) {
+          entryFile = candidate;
+          break;
+        }
+      } catch { /* not an actual workspace path */ }
+    }
   }
 
   if (entryFile) {
@@ -761,7 +860,13 @@ export const smartContext = async ({
         });
 
         const filtered = filterFoundSymbols(symbolResult.content ?? '', requestedSymbols);
-        if (filtered) {
+        const existing = context.find(item => item.file === displayPath(topPrimary.rel) && item.role === 'primary');
+        const normalizedLines = text => String(text ?? '').split('\n')
+          .filter(line => !/^--- .* ---$/.test(line))
+          .map(line => line.replace(/^\s*\d+\|\s?/, '').trim()).filter(Boolean).join('\n');
+        const alreadyIncluded = detailMode !== 'minimal' && filtered
+          && normalizedLines(existing?.content).includes(normalizedLines(filtered));
+        if (filtered && !alreadyIncluded) {
           const symbolPayload = {
             file: displayPath(topPrimary.rel),
             role: 'symbolDetail',
@@ -821,6 +926,12 @@ export const smartContext = async ({
   } else if (semanticSummary?.filesAdded > 0) {
     hints.push(`Semantic expansion added ${semanticSummary.filesAdded} related file(s)`);
   }
+  if (!diff && context.length === 0) {
+    hints.push('No relevant files were retrieved. Try a specific file, symbol, or narrower technical term; no code was inspected.');
+  }
+  if (retrievalFallback) {
+    hints.push('Initial retrieval returned no files or only weak matches; additional technical terms were searched.');
+  }
   if (diff && context.length === 0) {
     hints.push(diffSummary?.error || 'No changed files found for the given diff ref');
   }
@@ -834,13 +945,18 @@ export const smartContext = async ({
   // Estimate a bounded alternative: read at most the first five returned files.
   // Never count files merely considered by the ranker or repeatedly count a symbol.
   totalRawTokens = 0;
+  const baselineByFile = new Map();
   for (const file of [...new Set(context.map(item => item.file))].slice(0, 5)) {
     try {
       const absolute = resolveSafePath(file, projectRoot);
       const stat = fs.statSync(absolute);
       if (!stat.isFile() || stat.size > 128 * 1024) continue;
       const text = fs.readFileSync(absolute, 'utf8');
-      if (!text.includes('\0')) totalRawTokens += countTokens(text);
+      if (!text.includes('\0')) {
+        const tokens = countTokens(text);
+        baselineByFile.set(file, tokens);
+        totalRawTokens += tokens;
+      }
     } catch { /* unreadable files do not contribute to the estimate */ }
   }
 
@@ -855,23 +971,7 @@ export const smartContext = async ({
 
   const savedTokens = Math.max(0, totalRawTokens - totalCompressedTokens);
   
-  await persistMetrics({
-    tool: 'smart_context',
-    target: `${root} :: ${task}`,
-    rawTokens: totalRawTokens,
-    metadata: { baseline: 'top-5-returned-files-up-to-128KiB', theoretical: true },
-    compressedTokens: totalCompressedTokens,
-    savedTokens,
-    savingsPct,
-    timestamp: new Date().toISOString(),
-  });
-  
-  recordToolUsage({
-    tool: 'smart_context',
-    savedTokens,
-    target: task,
-  });
-  recordDevctxOperation();
+
 
   let reason = DECISION_REASONS.TASK_CONTEXT;
   if (diff) {
@@ -936,6 +1036,8 @@ export const smartContext = async ({
     intent: resolvedIntent,
     indexFreshness,
     confidence: { indexFreshness, graphCoverage: graphCov },
+    retrievalStatus: context.length ? 'matches' : 'no_context',
+    ...(retrievalFallback ? { retrievalFallback } : {}),
     context,
     ...(includeSet.has('graph') ? { graph: graphSummary, graphCoverage: graphCov } : {}),
     ...(semanticSummary ? { semantic: { ...semanticSummary, symbolsResolved: semanticSummary.symbolsResolved?.map(item => item.filePath ? { ...item, filePath: displayPath(item.filePath) } : item) } } : {}),
@@ -981,5 +1083,20 @@ export const smartContext = async ({
     result.diffSummary = diffSummary;
   }
 
-  return result;
+  const final = fitContextResponse(result, effectiveMaxTokens);
+  const returnedFiles = [...new Set((final.context ?? []).map(item => item.file))];
+  const baseline = returnedFiles.slice(0, 5).reduce((sum, file) => sum + (baselineByFile.get(file) ?? 0), 0);
+  if (final.stats) final.stats.estimatedBaselineTokens = baseline;
+  const compressed = responseTokens(final);
+  const saved = Math.max(0, baseline - compressed);
+  await persistMetrics({
+    tool: 'smart_context', target: `${root} :: ${task}`, rawTokens: baseline,
+    metadata: { baseline: 'top-5-returned-files-up-to-128KiB', theoretical: true },
+    compressedTokens: compressed, savedTokens: saved,
+    savingsPct: baseline ? Math.round(saved / baseline * 100) : 0,
+    timestamp: new Date().toISOString(),
+  });
+  recordToolUsage({ tool: 'smart_context', savedTokens: saved, target: task });
+  recordDevctxOperation();
+  return final;
 };

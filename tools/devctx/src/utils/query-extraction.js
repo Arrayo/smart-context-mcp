@@ -1,9 +1,9 @@
 const INTENT_KEYWORDS = {
-  debug: ['debug', 'fix', 'error', 'bug', 'crash', 'fail', 'broken', 'issue', 'trace'],
-  tests: ['test', 'spec', 'coverage', 'assert', 'mock', 'jest', 'vitest'],
-  config: ['config', 'env', 'setup', 'deploy', 'docker', 'ci', 'terraform', 'yaml', 'secret', 'secrets', 'settings', 'database'],
-  docs: ['doc', 'readme', 'explain', 'document', 'guide'],
-  implementation: ['implement', 'add', 'create', 'build', 'feature', 'refactor', 'update', 'modify'],
+  debug: ['debug', 'debugging', 'fix', 'fixing', 'error', 'bug', 'crash', 'fail', 'failure', 'failing', 'broken', 'issue', 'trace', 'blocked'],
+  tests: ['test', 'testing', 'suite', 'spec', 'coverage', 'assert', 'mock', 'jest', 'vitest'],
+  config: ['config', 'configuration', 'configure', 'env', 'setup', 'deploy', 'deployment', 'docker', 'ci', 'terraform', 'yaml', 'secret', 'secrets', 'settings', 'database'],
+  docs: ['doc', 'readme', 'explain', 'document', 'documentation', 'guide'],
+  implementation: ['implement', 'implementation', 'add', 'create', 'build', 'feature', 'refactor', 'refactoring', 'update', 'modify'],
 };
 
 const SPANISH_INTENT_KEYWORDS = {
@@ -23,7 +23,7 @@ const STOP_WORDS = new Set([
   'has', 'have', 'had', 'from', 'by', 'about', 'into', 'my', 'our', 'your',
   'can', 'could', 'will', 'would', 'should', 'may', 'might', 'i', 'we', 'you',
   'all', 'each', 'every', 'me', 'us', 'them', 'its',
-  'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'del', 'para', 'por', 'que', 'como', 'con', 'sin', 'este', 'esta', 'estos', 'estas', 'donde', 'cuando', 'cual', 'sobre', 'quiero', 'necesito', 'dime', 'busca', 'buscar', 'muestra', 'revisa', 'revisar',
+  'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'del', 'para', 'por', 'que', 'como', 'con', 'sin', 'este', 'esta', 'estos', 'estas', 'donde', 'cuando', 'cual', 'sobre', 'de', 'al', 'y', 'dentro', 'sus', 'su', 'en', 'quiero', 'necesito', 'dime', 'busca', 'buscar', 'muestra', 'revisa', 'revisar',
 ]);
 
 const LOW_SIGNAL_QUERY_WORDS = new Set([
@@ -43,13 +43,13 @@ const QUERY_TOKEN_RE = /[\p{L}\p{N}_]+/gu;
 const uniqueList = (items = []) => [...new Set(items.filter(Boolean))];
 
 export const inferIntent = (task) => {
-  const lower = task.toLowerCase();
   const words = new Set(normalizeWords(task).match(/[a-z0-9_]+/g) ?? []);
+  // Match complete words, with explicit plurals; identifiers/path fragments are not intent commands.
   let best = 'explore';
   let bestScore = 0;
 
   for (const [intent, keywords] of Object.entries(INTENT_KEYWORDS)) {
-    const score = keywords.filter((kw) => lower.includes(kw)).length
+    const score = keywords.filter((kw) => words.has(kw) || words.has(kw + 's') || words.has(kw + 'es')).length
       + (SPANISH_INTENT_KEYWORDS[intent] ?? []).filter((kw) => words.has(kw)).length;
     if (score > bestScore) { bestScore = score; best = intent; }
   }
@@ -127,6 +127,32 @@ const extractKeywordQueries = (task, { allowIntentKeywords = false } = {}) => {
   );
 };
 
+// Technical vocabulary only: local, deterministic, and bounded. These terms
+// are additional searches, never reported as matches for the original wording.
+const TECHNICAL_ALIASES = new Map([
+  ['renovacion', 'refresh'], ['renovar', 'refresh'], ['renueva', 'refresh'],
+  ['recuperar', 'restore'], ['recuperacion', 'restore'], ['restaurar', 'restore'],
+  ['sesion', 'session'], ['sesiones', 'session'], ['caducada', 'expired'], ['caducado', 'expired'],
+  ['caducidad', 'expiration'], ['expiracion', 'expiration'], ['expirado', 'expired'],
+  ['acceso', 'access'], ['autenticacion', 'auth'], ['autorizacion', 'authorization'],
+  ['usuario', 'user'], ['usuarios', 'user'], ['pedido', 'order'], ['pedidos', 'order'],
+  ['pago', 'payment'], ['pagos', 'payment'], ['factura', 'invoice'], ['facturas', 'invoice'],
+  ['contrasena', 'password'], ['registro', 'register'],
+  ['cache', 'cache'], ['dependencias', 'dependencies'], ['esquema', 'schema'],
+  ['validacion', 'validation'], ['validar', 'validate'], ['busqueda', 'search'],
+  ['archivo', 'file'], ['archivos', 'files'], ['ruta', 'route'], ['rutas', 'routes'],
+  ['renouvellement', 'refresh'], ['renouveler', 'refresh'], ['expiree', 'expired'],
+  ['utilisateur', 'user'], ['connexion', 'login'], ['paiement', 'payment'],
+  ['commande', 'order'], ['facture', 'invoice'], ['recherche', 'search'],
+  ['sessao', 'session'], ['acesso', 'access'], ['renovacao', 'refresh'],
+  ['pagamento', 'payment'], ['senha', 'password'],
+  ['anmeldung', 'login'], ['benutzer', 'user'], ['bestellung', 'order'],
+  ['zahlung', 'payment'], ['sitzung', 'session'], ['abgelaufen', 'expired'],
+]);
+export const extractTechnicalAliases = task => uniqueList(
+  (normalizeWords(task).match(QUERY_TOKEN_RE) ?? []).map(word => TECHNICAL_ALIASES.get(word))
+).slice(0, 5);
+
 const extractExpandedQueries = (task) => {
   const lowerTask = task.toLowerCase();
   const queries = [...extractCompoundQueries(task)];
@@ -156,7 +182,7 @@ export const extractSearchQueries = (task) => {
   const queries = [];
   const seen = new Set();
 
-  for (const candidate of [...symbolQueries, ...keywordQueries]) {
+  for (const candidate of [...symbolQueries, ...extractTechnicalAliases(task), ...keywordQueries]) {
     const key = candidate.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

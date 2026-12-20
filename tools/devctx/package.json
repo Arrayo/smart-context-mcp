@@ -1,7 +1,7 @@
 {
   "name": "smart-context-mcp",
   "mcpName": "io.github.Arrayo/smart-context-mcp",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "MCP server for code-aware context retrieval, compression, and task checkpointing for AI coding agents.",
   "author": "Francisco Caballero Portero <fcp1978@hotmail.com>",
   "type": "module",

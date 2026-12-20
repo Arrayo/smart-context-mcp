@@ -13,6 +13,7 @@ import { recordToolUsage } from '../usage-feedback.js';
 import { recordDecision, DECISION_REASONS, EXPECTED_BENEFITS } from '../decision-explainer.js';
 import { recordDevctxOperation } from '../missed-opportunities.js';
 import { IGNORED_DIRS, IGNORED_FILE_NAMES, IGNORED_FILE_PATTERNS } from '../config/ignored-paths.js';
+import { findPackageEntrypoints } from '../utils/package-entrypoints.js';
 import { createProgressReporter } from '../streaming.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { semanticRankSymbols, semanticRankFiles, buildIndexCorpusIdf, embed, cosineSimilarity } from '../embeddings/index.js';
@@ -42,7 +43,7 @@ export const VALID_SEARCH_MODES = new Set(['needle', 'balanced', 'semantic']);
 export const intentWeights = {
   implementation: { src: 10, source: 14, config: 4, lowSignal: -35, test: -15 },
   debug:          { src: 10, source: 14, config: 4, lowSignal: -35, test: -15 },
-  tests:          { src: 5,  source: 10, config: 0, lowSignal: -35, test: 10 },
+  tests:          { src: 5,  source: 10, config: 0, lowSignal: -35, test: 32 },
   config:         { src: 0,  source: 0,  config: 14, lowSignal: -20, test: -15 },
   docs:           { src: 0,  source: 4,  config: 4, lowSignal: -10, test: -15 },
   explore:        { src: 10, source: 14, config: 4, lowSignal: -35, test: -15 },
@@ -521,6 +522,7 @@ const scoreGroup = (group, query, intent) => {
     configBoost: 0,
     contentBoost: 0,
     lowSignalPenalty: 0,
+    auxiliaryPenalty: 0,
     testBoost: 0,
     barrelPenalty: 0,
     depthPenalty: -Math.min(pathDepth, 12),
@@ -555,6 +557,11 @@ const scoreGroup = (group, query, intent) => {
     score += breakdown.configBoost;
   }
 
+  if (intent === 'config' && fileName === 'package.json' && group.matches.some(match => /"name"\s*:/.test(match.content) && match.content.toLowerCase().includes(normalizedQuery))) {
+    breakdown.configBoost += 45;
+    score += 45;
+  }
+
   if (sampleText.includes(normalizedQuery)) {
     breakdown.contentBoost = 8;
     score += breakdown.contentBoost;
@@ -563,6 +570,11 @@ const scoreGroup = (group, query, intent) => {
   if (lowSignalNames.some((name) => fileName.includes(name))) {
     breakdown.lowSignalPenalty = w.lowSignal;
     score += breakdown.lowSignalPenalty;
+  }
+
+  if (/(?:^|[\\/])(?:evals?[\\/](?:corpus|results|fixtures)|coverage)(?:[\\/]|$)/.test(lowerFilePath)) {
+    breakdown.auxiliaryPenalty = -65;
+    score += breakdown.auxiliaryPenalty;
   }
 
   if (testPatterns.some((p) => lowerFilePath.includes(p))) {
@@ -602,6 +614,7 @@ const buildWhyRanked = ({ count, boostSource, scoreBreakdown }) => {
     [scoreBreakdown.goalContentBoost, `goal-content boost (+${scoreBreakdown.goalContentBoost})`],
     [scoreBreakdown.testBoost, scoreBreakdown.testBoost > 0 ? `test intent boost (+${scoreBreakdown.testBoost})` : `test-path penalty (${scoreBreakdown.testBoost})`],
     [scoreBreakdown.barrelPenalty, `barrel penalty (${scoreBreakdown.barrelPenalty})`],
+    [scoreBreakdown.auxiliaryPenalty, `evaluation artifact penalty (${scoreBreakdown.auxiliaryPenalty})`],
     [scoreBreakdown.lowSignalPenalty, `low-signal penalty (${scoreBreakdown.lowSignalPenalty})`],
   ].filter(([value]) => value !== 0)
     .sort((left, right) => Math.abs(right[0]) - Math.abs(left[0]))
@@ -777,7 +790,12 @@ const applyResponseBudget = (response, maxTokens) => {
 
   const finalize = (budgeted, applied) => {
     if (!applied) return { response: budgeted, applied: false };
-    return { response: withBudgetMeta(budgeted), applied: true };
+    const response = withBudgetMeta(budgeted);
+    if (countResponseTokens(response) <= maxTokens) return { response, applied: true };
+    const minimal = { success: false, error: 'Response budget too small', topFiles: [], matches: '', budgetApplied: true,
+      budgetDetails: { scope: 'response', maxTokens, actions: ['budget_too_small'] } };
+    return { response: countResponseTokens(minimal) <= maxTokens ? minimal
+      : { success: false, error: 'Response budget too small' }, applied: true };
   };
 
   if (!Number.isFinite(maxTokens) || maxTokens < 1) {
@@ -1076,6 +1094,11 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   const manifestCandidates = resolvedMode !== 'needle' && !normalizedKinds?.length && dedupedMatches.length === 0
     ? dependencyManifestCandidates(root, query).slice(0, effectiveMaxFiles)
     : [];
+  const entryCandidates = resolvedMode !== 'needle' && validIntent !== 'config' && !normalizedKinds?.length
+    ? findPackageEntrypoints({ root, manifests: groups.filter(group => path.basename(group.file) === 'package.json').slice(0, 8).map(group => group.file), query })
+      .map(file => ({ file, count: 0, score: 0, boostSource: 'manifest', matchedBy: 'manifestEntry',
+        whyRanked: 'Exact package binary name resolves to this entrypoint; not a literal source match' }))
+    : [];
   const rawText = cappedGroups.slice(0, 5).flatMap(group => group.matches.slice(0, 20)).map(formatMatch).join('\n');
   const baseCompactText = truncate(
     buildCompactResult(cappedGroups, dedupedMatches.length, query, root, searchMode, provenance, groups.length, resolvedMode, suggestions),
@@ -1108,7 +1131,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     ...(groups.length > cappedGroups.length ? { totalFiles: groups.length } : {}),
     ...(nextSuggestedMaxFiles ? { nextSuggestedMaxFiles } : {}),
     ...(suggestions.length > 0 ? { suggestions } : {}),
-    topFiles: manifestCandidates.length ? manifestCandidates : cappedGroups.slice(0, _returnAllTopFiles ? cappedGroups.length : 5).map((group) => ({
+    topFiles: manifestCandidates.length ? manifestCandidates : [...entryCandidates, ...cappedGroups.filter(group => !entryCandidates.some(entry => entry.file === group.file)).map((group) => ({
       file: group.file,
       count: group.count,
       score: group.score,
@@ -1116,8 +1139,9 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
       matchedBy: group.matchedBy,
       scoreBreakdown: group.scoreBreakdown,
       whyRanked: group.whyRanked,
-    })),
+    }))].slice(0, _returnAllTopFiles ? effectiveMaxFiles : Math.min(effectiveMaxFiles, 5)),
     ...(manifestCandidates.length ? { candidateSource: 'manifest', candidateFiles: manifestCandidates.length } : {}),
+    ...(entryCandidates.length ? { entrypointCandidates: entryCandidates.length } : {}),
     matches: compressedText,
   };
 

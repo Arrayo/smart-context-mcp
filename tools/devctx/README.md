@@ -5,6 +5,14 @@ MCP server for code-aware context retrieval, compression, and task checkpointing
 [![npm version](https://img.shields.io/npm/v/smart-context-mcp.svg)](https://www.npmjs.com/package/smart-context-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+## Release 2.2.0 (candidate)
+
+- `smart_read_batch` applies a response-wide budget from the first file; partial content or an explicit budget error replaces oversized responses.
+- `smart_context` compacts optional metadata before dropping related files; `smart_search` rejects budgets too small for a useful response. A minimal error envelope can exceed an impossibly small limit. Individual `smart_read` budgets still limit content, not the entire response.
+- Intent classification uses whole words rather than substring matches. A bounded local dictionary expands common technical terms (Spanish, French, Portuguese and German); it is not a general translation model. Empty or uniformly low-confidence retrieval triggers a limited retry and reports that no code was inspected if still empty.
+- Explicit file paths and declarations receive priority; evaluation artifacts are demoted, and npm binary names can resolve to verified manifest entrypoints without claiming literal source matches.
+- Context explanations and metrics keep estimates distinct from measured agent usage. Existing client rules still work; run `smart-context-init --check` after updating.
+
 ## Release 2.1.0
 
 Reliability, diagnostics and more trustworthy context retrieval, without new mandatory commands.
@@ -81,7 +89,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.1.0 (or later)
+# Should show: smart-context-mcp@2.2.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp
