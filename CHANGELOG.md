@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [2.2.0] - Unreleased
+## [2.2.0] - 2026-12-20
 
 - Enforce serialized response limits for batch reads and context; explicitly reject impossible search budgets.
 - Improve local multilingual technical retrieval and whole-word intent classification; bounded fallback searches and explicit empty-context status.

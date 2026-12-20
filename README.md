@@ -17,7 +17,7 @@ MCP server for code-aware context retrieval, compression, and task checkpointing
   </a>
 </p>
 
-## Release 2.2.0 (candidate)
+## Release 2.2.0
 
 - `smart_read_batch` applies a response-wide budget from the first file; partial content or an explicit budget error replaces oversized responses.
 - `smart_context` compacts optional metadata before dropping related files; `smart_search` rejects budgets too small for a useful response. A minimal error envelope can exceed an impossibly small limit. Individual `smart_read` budgets still limit content, not the entire response.
