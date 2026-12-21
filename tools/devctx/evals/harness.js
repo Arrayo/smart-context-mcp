@@ -77,7 +77,7 @@ const evaluateSearch = (result, task, root) => {
     retrievalConfidence: result.retrievalConfidence,
     indexFreshness: result.indexFreshness,
     sourceBreakdown: result.sourceBreakdown,
-    confidenceLevel: result.confidence?.level ?? null,
+    confidenceLevel: result.retrievalConfidence ?? result.confidence?.level ?? null,
     searchTokens: countTokens(JSON.stringify(result)),
   };
 };

@@ -466,6 +466,10 @@ export const smartContext = async ({
   const budgetWindow = resolveTokenBudgetWindow({ tokenBudget: normalizedTokenBudget, maxTokens });
   const effectiveMaxTokens = budgetWindow.effectiveMaxTokens ?? 12000;
 
+  if (cwd !== undefined && (paths || diff || prefetch) && resolveSafePath(cwd, projectRoot) !== projectRoot) {
+    return { success: false, error: 'Nested cwd is supported for task retrieval only; paths, diff and prefetch use the workspace root.' };
+  }
+
   if (paths && typeof paths === 'object' && paths.from && paths.to && !task) {
     if (progress) {
       progress.report({ phase: 'paths', from: paths.from, to: paths.to });
@@ -583,11 +587,12 @@ export const smartContext = async ({
     const fallbackKeywords = extractKeywordQueries(task, { allowIntentKeywords: true });
     const conceptTerms = conceptQueryTerms(task);
     const conceptQuery = conceptTerms.length >= 2 && conceptTerms.length <= 8 && !literalPatterns.length
+      && !extractSymbolCandidates(task).some(symbol => !isQueryStopWord(symbol))
+      && (conceptTerms.length <= 4 || task.split(/\s+/).some(isQueryStopWord))
       ? conceptTerms.join(' ') : null;
     const queryCandidates = uniqueList([
       ...literalPatterns,
       ...expandedQueries,
-      conceptQuery,
       ...queries,
       ...extractTechnicalAliases(task),
       ...fallbackKeywords,
@@ -606,7 +611,8 @@ export const smartContext = async ({
     // Try the unused technical terms only if the initial search found no
     // usable files. Keep the extra work bounded and preserve exact evidence.
     const noInitialHits = !searchResults.some(result => result.topFiles?.length);
-    const onlyLowConfidence = searchResults.every(result => !result.topFiles?.length || ['low', 'none'].includes(result.retrievalConfidence));
+    const onlyLowConfidence = searchResults.every(result => !result.topFiles?.length
+      || (['low', 'none'].includes(result.retrievalConfidence) && !result.totalMatches));
     if (noInitialHits || onlyLowConfidence) {
       const remaining = uniqueList([...extractTechnicalAliases(task), ...fallbackKeywords])
         .filter(query => !queryCandidates.includes(query)).slice(0, 4);
@@ -670,13 +676,19 @@ export const smartContext = async ({
     // A coherent, clearly leading filename/symbol is a better seed than
     // unrelated files containing individual common words. Graph expansion
     // supplies its actual dependencies, consumers and tests afterwards.
-    const conceptResult = conceptQuery ? searchResults[queryCandidates.indexOf(conceptQuery)] : null;
+    const conceptResult = conceptQuery
+      ? (searchResults[queryCandidates.indexOf(conceptQuery)] ?? (await runQueries([conceptQuery]))[0])
+      : null;
     const anchor = conceptResult?.topFiles?.[0];
     if (!entryFile && !literalPatterns.length && !extractSymbolCandidates(task).some(symbol => !isQueryStopWord(symbol))
         && conceptResult?.retrievalConfidence === 'high'
         && (anchor?.scoreBreakdown?.wordCoverage ?? 0) >= 0.6
         && !/\b(?:compare|versus|vs|between|across|comparar|entre)\b/i.test(task)) {
-      primarySeeds = primarySeeds.filter(seed => seed.absPath === anchor.file);
+      primarySeeds = [{
+        rel: path.relative(root, anchor.file).replace(/\\/g, '/'),
+        absPath: anchor.file,
+        evidence: [{ type: 'searchHit', query: conceptQuery, rank: 1 }],
+      }];
     }
     searchIndexFreshness = mergeIndexFreshness(searchResults.map((result) => result.indexFreshness));
   }

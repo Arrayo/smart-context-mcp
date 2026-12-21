@@ -830,7 +830,7 @@ const applyResponseBudget = (response, maxTokens) => {
       sectionsCompacted: ['semantic', 'responseMetadata'],
     };
     const top = response.topFiles?.[0];
-    const compact = { ...semanticStatus, ...(top ? { topFiles: [{ file: top.file, count: top.count, matchedBy: top.matchedBy }] } : { topFiles: [] }),
+    const compact = { ...semanticStatus, retrievalConfidence: response.retrievalConfidence, ...(top ? { topFiles: [{ file: top.file, count: top.count, matchedBy: top.matchedBy }] } : { topFiles: [] }),
       matches: '', budgetApplied: true, budgetDetails: compactMeta };
     if (top && countResponseTokens(compact) <= maxTokens) return { response: compact, applied: true };
     const compactError = { success: false, error: 'Response budget too small', ...semanticStatus,
