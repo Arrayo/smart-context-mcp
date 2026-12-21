@@ -124,3 +124,19 @@ test('two processes cannot overwrite the same revision concurrently', {skip},fix
   assert.match(JSON.stringify(result.find(x=>x.success===false)),/revision conflict/i);
   assert.equal((await inspectProjectKnowledge({key:item.key})).entries[0].revision,2);
 }));
+
+test('migration merges legacy exact duplicates, keeps newest evidence and resolves old keys', {skip},fixture(async()=>{
+  await withStateDb(db=>{
+    db.exec('DROP TABLE project_knowledge_aliases; DROP TABLE project_knowledge_revisions; DROP INDEX idx_knowledge_text; ALTER TABLE project_knowledge DROP COLUMN outcome; ALTER TABLE project_knowledge DROP COLUMN invalidation_reason;');
+    db.prepare("UPDATE meta SET value='10' WHERE key='schema_version'").run();
+    const insert=db.prepare("INSERT INTO project_knowledge(key,kind,text,evidence,recorded_at,updated_at) VALUES (?,?,?,?,?,?)");
+    for(let i=1;i<=3;i++) insert.run('old-key-'+i,'reported_knowledge','Jest timers flush pending promises','Evidence number '+i,'2023-01-01','2023-01-0'+i);
+  });
+  assert.equal((await diagnoseStateStorage()).issue,'migration_pending');
+  await withStateDb(db=>assert.equal(db.prepare('SELECT count(*) n FROM project_knowledge').get().n,1));
+  const read=await inspectProjectKnowledge({key:'old-key-1'});
+  assert.equal(read.entries[0].key,'old-key-3');
+  assert.equal(read.entries[0].evidence,'Evidence number 3');
+  assert.equal(read.aliasProvenance.evidence,'Evidence number 1');
+  assert.deepEqual(read.aliases,['old-key-1','old-key-2']);
+}));

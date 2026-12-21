@@ -126,7 +126,9 @@ test('MCP protocol accepts structured learning through ordinary checkpoint and e
     assert.equal(knowledge.entries[0].revision,2);
     assert.equal(knowledge.history[0].revision,1);
     assert.equal((await call('smart_knowledge',{action:'search',query:'cache namespaces'})).entries[0].key,'cache:namespace');
-    assert.equal((await call('smart_knowledge',{action:'get'})).success,false);
+    const invalidRequest=await client.callTool({name:'smart_knowledge',arguments:{action:'get'}});
+    assert.equal(invalidRequest.isError,true);
+    assert.match(invalidRequest.content[0].text,/key is required/);
     await withStateDb(db=>assert.equal(count(db),1));
   } finally { await client.close();await server.close(); }
 }));

@@ -259,7 +259,7 @@ export const planKnowledgeChanges = (db, entries, root) => {
   });
 };
 
-export const applyKnowledgeChanges = (db, plans, root, sessionId) => {
+export const applyKnowledgeChanges = (db, plans, _root, sessionId) => {
   const changed = [];
   for (const plan of plans) {
     const {key,requestedKey,old,status,outcome,evidence,text,files,fingerprints} = plan;
