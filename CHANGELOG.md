@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.5.0] - 2026-12-21
+
+- Migrate surviving project lessons and test history into durable, deduplicated SQLite tables; remove age and global FIFO knowledge limits.
+- Add evidence-bearing, revision-checked knowledge replacement and invalidation to ordinary checkpoints; flag changed source fingerprints for review.
+- Compact repeated test outcomes by suite; preserve historical evidence independently of temporary session retention.
+- Add persistence, migration, correction, noise filtering and retention regression tests.
+
 ## [2.4.0] - 2026-12-21
 
 - Weight distinct expanded query terms by observed file frequency and remove English/Spanish stopwords from natural-language queries; preserve literal needle searches.

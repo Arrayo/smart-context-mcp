@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { projectRoot } from '../utils/runtime-config.js';
+import { KNOWLEDGE_SCHEMA, migrateProjectKnowledge } from '../project-knowledge-store.js';
 
 export const STATE_DB_FILENAME = 'state.sqlite';
-export const SQLITE_SCHEMA_VERSION = 9;
+export const SQLITE_SCHEMA_VERSION = 10;
 export const ACTIVE_SESSION_SCOPE = 'project';
 export const STATE_DB_SOFT_MAX_BYTES = 32 * 1024 * 1024;
 const STATE_DB_BUSY_TIMEOUT_MS = 1000;
@@ -21,6 +22,9 @@ export const EXPECTED_TABLES = [
   'meta',
   'metrics_events',
   'outputs',
+  'project_knowledge',
+  'project_knowledge_sources',
+  'project_test_evidence',
   'read_cache',
   'session_events',
   'sessions',
@@ -319,6 +323,7 @@ const MIGRATIONS = [
         ON outputs(updated_at DESC)`,
     ],
   },
+  { version: 10, statements: KNOWLEDGE_SCHEMA, apply: migrateProjectKnowledge },
 ];
 
 let sqliteModulePromise = null;
@@ -660,6 +665,7 @@ export const runStateMigrations = (db) => {
         safeExec(db, statement);
       }
 
+      migration.apply?.(db, projectRoot);
       currentVersion = migration.version;
       setMeta(db, 'schema_version', currentVersion);
     }

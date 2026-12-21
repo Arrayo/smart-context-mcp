@@ -854,6 +854,7 @@ const endTurn = async ({
   const compactCheckpoint = minimal
     ? {
         skipped: Boolean(checkpoint.skipped),
+        ...(checkpoint.knowledgeChanges?.length ? { knowledgeChanges: checkpoint.knowledgeChanges } : {}),
         ...(checkpoint.blocked !== undefined ? { blocked: checkpoint.blocked } : {}),
         ...(checkpoint.checkpoint ? {
           checkpoint: {
