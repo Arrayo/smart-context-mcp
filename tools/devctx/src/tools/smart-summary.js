@@ -1,6 +1,6 @@
 import { projectRoot } from '../utils/runtime-config.js';
 import { planKnowledgeChanges, applyKnowledgeChanges, currentSessionKnowledge } from '../project-knowledge-store.js';
-import { recordCheckpointLearning, forgetCheckpointLearning } from '../project-learning.js';
+import { recordCheckpointLearning, forgetCheckpointLearning, recallKnowledgeFromDb } from '../project-learning.js';
 import { countTokens } from '../tokenCounter.js';
 import { persistMetrics } from '../metrics.js';
 import { getRepoMutationSafety, getRepoSafety } from '../repo-safety.js';
@@ -1438,6 +1438,7 @@ export const smartSummary = async ({
   taskId,
   update,
   maxTokens = DEFAULT_MAX_TOKENS,
+  includeKnowledge = true,
   event,
   force,
   retentionDays,
@@ -1674,10 +1675,12 @@ export const smartSummary = async ({
         });
       }
 
+      const priorKnowledge = includeKnowledge ? recallKnowledgeFromDb(db,{task:session.goal,sessionId:targetSessionId,maxTokens:240}) : [];
       return addRepoSafety({
         action: 'get',
         sessionId: targetSessionId,
         found: true,
+        ...(priorKnowledge.length ? {priorKnowledge} : {}),
         summary: compressed,
         tokens,
         truncated,

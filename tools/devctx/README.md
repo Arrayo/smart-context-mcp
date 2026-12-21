@@ -1,12 +1,13 @@
 # smart-context-mcp
 
-## Release 2.5.0 — durable project learning
+## Release 2.6.0 — evidence-aware project memory
 
-- Project knowledge no longer expires after 180 days or gets discarded after 160 records. SQLite schema 10 imports surviving historical lessons, sessions and observed test results. Already-deleted history cannot be recovered.
-- The database separates temporary checkpoints from durable knowledge. Information is deduplicated by content and project scope; explicit stable knowledge keys support in-place replacement and invalidation with revision checks and evidence. Invalidated facts are excluded from recall; a small tombstone prevents accidental resurrection.
-- `smart_turn(end)` and `smart_summary` accept `update.knowledge`: use a stable component/problem key, summary, specific evidence, and affected files. For corrections, reuse the returned key and expectedRevision; status "invalidated" removes the recommendation. Server instructions guide agents automatically. The agent reports semantic improvements; the MCP does not infer a better solution from recency.
-- Structured lessons record bounded file fingerprints. Changed files mark a lesson as needing review, not necessarily wrong. Historical observations remain historical, not proof of present correctness.
-- Test memory compacts repeated runs to latest and opposite outcome per suite, without deleting another suite's evidence. Recall is bounded by relevance and token budget; database growth depends on distinct knowledge, not elapsed time.
+- Durable project knowledge never expires solely because of age. Schema 11 migrates surviving knowledge in place; old reports without explicit evidence of outcome are marked `unverified`. Previously deleted text cannot be recovered.
+- Ordinary checkpoints accept `update.knowledge` with a stable key, summary, evidence, files and `outcome: worked | failed | partial | unverified`. Reuse the current key and revision for material improvements. Identical retries are idempotent. Exact duplicates in the same file scope resolve to a canonical key; similar entries are flagged for agent review, not silently merged.
+- Failed or invalidated lessons remain available as anti-patterns (`recommendation: avoid`), not positive advice. Invalidation retains the original lesson and a reason. The last eight previous material revisions are inspectable; the current knowledge has no time limit.
+- `smart_knowledge` is read-only: `action: get` with a key (including aliases), `search` with a query, or `list` with optional status/outcome/freshness filters and pagination. `smart_summary get` also recalls relevant prior knowledge. Retrieval uses technical content and files, not unrelated session goals, and conservative inflection/alias matching.
+- Freshness: `unchanged_files` means all named file hashes match, `needs_review` means a fingerprint changed or disappeared, and `unverified` means full fingerprints are unavailable. Historical agent reports and test runs are not current verification. The MCP cannot infer which edit fixed a test; report the change and evidence at a checkpoint.
+- `smart_doctor` distinguishes a healthy older schema awaiting migration from damaged storage and never recommends deleting the database. Back up state before upgrades. Existing global memory remains opt-in and separate.
 
 ## Release 2.4.0 — search precision and workspace context
 
@@ -125,7 +126,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.5.0 (or later)
+# Should show: smart-context-mcp@2.6.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp

@@ -33,7 +33,7 @@ test('durable lessons survive age, session compaction and more than 160 unrelate
 
 test('v9 database migration preserves old metadata and compacts repeated test observations idempotently', {skip},()=>fixture(async()=>{
   await withStateDb(db=>{
-    db.exec('DROP TABLE project_knowledge_sources; DROP TABLE project_knowledge; DROP TABLE project_test_evidence');
+    db.exec('DROP TABLE project_knowledge_revisions; DROP TABLE project_knowledge_aliases; DROP TABLE project_knowledge_sources; DROP TABLE project_knowledge; DROP TABLE project_test_evidence');
     db.prepare("UPDATE meta SET value='9' WHERE key='schema_version'").run();
     const meta=db.prepare('INSERT INTO meta(key,value) VALUES (?,?)');
     meta.run('checkpoint_lessons_v1',JSON.stringify([{kind:'reported_decision',text:'encryption rotation uses wrapped keys',sessionId:'historical',goal:'encryption rotation',files:[],recordedAt:'2020-01-01T00:00:00Z'}]));
@@ -73,11 +73,11 @@ test('update existing key, detect stale revision and changed code, invalidate wi
   const invalid=await smartSummary({action:'append',sessionId:'old',update:{knowledge:[{key:old.key,expectedRevision:2,status:'invalidated',evidence:'authorization removed from component in integration refactor'}]}});
   assert.notEqual(invalid.success,false,JSON.stringify(invalid));
   await smartSummary({action:'append',sessionId:'old',update:{decisions:['authorization requires signed tickets']}});
-  assert.ok(!(await recall('authorization signed tickets')).some(x=>x.key===old.key));
+  assert.equal((await recall('authorization signed tickets')).find(x=>x.key===old.key)?.recommendation,'avoid');
   assert.ok(!JSON.stringify((await smartSummary({action:'get',sessionId:'old'})).summary).includes('authorization requires signed tickets'));
   await withStateDb(db=>{
     const row=db.prepare('SELECT text,status FROM project_knowledge WHERE key=?').get(old.key);
-    assert.equal(row.status,'invalidated');assert.equal(row.text,'');
+    assert.equal(row.status,'invalidated');assert.match(row.text,/rotating keys/);
   });
 }));
 
@@ -122,6 +122,13 @@ test('MCP protocol accepts structured learning through ordinary checkpoint and e
     assert.ok(context.priorKnowledge?.some(x=>x.key==='cache:namespace'&&x.revision===1));
     const updated=await call('smart_turn',{phase:'end',sessionId:'cache',update:{knowledge:[{key:'cache:namespace',expectedRevision:1,summary:'cache invalidation uses rotating namespace keys',evidence:'integration regression confirms rotating namespace isolation',files:['cache.js']}]}});
     assert.equal(updated.checkpoint.knowledgeChanges[0].revision,2);
+    const knowledge=await call('smart_knowledge',{action:'get',key:'cache:namespace'});
+    assert.equal(knowledge.entries[0].revision,2);
+    assert.equal(knowledge.history[0].revision,1);
+    assert.equal((await call('smart_knowledge',{action:'search',query:'cache namespaces'})).entries[0].key,'cache:namespace');
+    const invalidRequest=await client.callTool({name:'smart_knowledge',arguments:{action:'get'}});
+    assert.equal(invalidRequest.isError,true);
+    assert.match(invalidRequest.content[0].text,/key is required/);
     await withStateDb(db=>assert.equal(count(db),1));
   } finally { await client.close();await server.close(); }
 }));

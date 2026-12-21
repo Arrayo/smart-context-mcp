@@ -9,7 +9,12 @@ export const parse = (raw, fallback) => { try { return JSON.parse(raw); } catch 
 export const compact = (value, limit = 640) => scrubContent(String(value ?? '')).replace(/\s+/g, ' ').trim().slice(0, limit);
 const hash = text => createHash('sha256').update(text).digest('hex');
 const noise = new Set(['test','tests','run','fix','review','update','inspect','file','code','function','the','and','with','for','from','this','that','done','completed','task','success','successfully','all','passed','fixed','was','were','have','has','are','not','but','using','use','los','las','una','con','para','del','que','por','todo','tarea','hecho','pruebas','bien','updated','implemented','added','removed','working','works','changes','tested','ready','finished','checked','done','completed','actualizado','implementado','terminado','correcto']);
-export const terms = value => new Set(tokenize(String(value ?? '')).filter(word => word.length >= 3 && !noise.has(word)));
+// Conservative inflection/aliases: don't conflate unrelated code identifiers.
+const aliases = new Map(Object.entries({timers:'timer',specs:'spec',flaky:'intermittent',unstable:'intermittent',intermitente:'intermittent',temporizador:'timer',temporizadores:'timer',clocks:'timer',clock:'timer'}));
+const normalizeTerm = word => aliases.get(word) ?? (/^[a-z]{5,}s$/.test(word) && !/(ss|us|is|ous)$/.test(word) ? word.slice(0,-1) : word);
+export const terms = value => new Set(tokenize(String(value ?? '').normalize('NFD').replace(/\p{M}/gu,''))
+  .filter(word => word.length >= 3 && !noise.has(word) && word !== 'wrong')
+  .map(normalizeTerm));
 export const relevance = (query, text) => [...terms(text)].filter(word => query.has(word)).length;
 const searchText = (...values) => ' ' + [...terms(values.join(' '))].join(' ') + ' ';
 export const getFiles = (files, root) => [...new Set((Array.isArray(files) ? files : []).filter(f => typeof f === 'string').map(f => {
@@ -29,11 +34,11 @@ const fingerprint = (root, files) => {
   }
   return result;
 };
-export const knowledgeFreshness = (root, fingerprints) => {
+export const knowledgeFreshness = (root, fingerprints, expectedFiles = Object.keys(fingerprints)) => {
   const files = Object.keys(fingerprints);
   if (!files.length) return 'unverified';
   const current = fingerprint(root, files);
-  return files.every(f => current[f] === fingerprints[f]) ? 'unchanged_files' : 'needs_review';
+  return !files.every(f => current[f] === fingerprints[f]) ? 'needs_review' : expectedFiles.every(f => f in fingerprints) ? 'unchanged_files' : 'unverified';
 };
 
 export const KNOWLEDGE_SCHEMA = [
@@ -56,6 +61,65 @@ export const KNOWLEDGE_SCHEMA = [
   )`,
 ];
 
+export const KNOWLEDGE_V11_SCHEMA = [
+  "ALTER TABLE project_knowledge ADD COLUMN outcome TEXT NOT NULL DEFAULT 'unverified'",
+  "ALTER TABLE project_knowledge ADD COLUMN invalidation_reason TEXT NOT NULL DEFAULT ''",
+  `CREATE TABLE IF NOT EXISTS project_knowledge_revisions (
+    knowledge_key TEXT NOT NULL REFERENCES project_knowledge(key) ON DELETE CASCADE,
+    revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY (knowledge_key, revision)
+  )`,
+  `CREATE TABLE IF NOT EXISTS project_knowledge_aliases (
+    alias_key TEXT PRIMARY KEY, canonical_key TEXT NOT NULL REFERENCES project_knowledge(key) ON DELETE CASCADE,
+    original_json TEXT
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_knowledge_text ON project_knowledge(lower(text), files_json, outcome)',
+];
+const canonicalKey = (db,key) => db.prepare('SELECT canonical_key FROM project_knowledge_aliases WHERE alias_key=?').get(key)?.canonical_key ?? key;
+const exactDuplicate = (db, text, files, outcome, key) => db.prepare(
+  "SELECT * FROM project_knowledge WHERE lower(text)=lower(?) AND files_json=? AND (outcome=? OR status='invalidated') AND key<>? AND kind='reported_knowledge' ORDER BY status='invalidated' DESC, updated_at DESC LIMIT 1"
+).get(text,JSON.stringify(files),outcome,key);
+const rowSearchText = row => searchText(row.key,row.text,parse(row.files_json,[]));
+export const migrateKnowledgeV11 = db => {
+  for (const row of db.prepare('SELECT * FROM project_knowledge').all()) {
+    // Older reports are not verified successes. Preserve explicit failure labels.
+    const outcome = /^failed approach\s*:/i.test(row.text) || row.kind === 'reported_blocker' ? 'failed' : 'unverified';
+    db.prepare('UPDATE project_knowledge SET outcome=?,search_text=? WHERE key=?').run(outcome,rowSearchText(row),row.key);
+  }
+  const canonicalByContent=new Map();
+  for (const row of db.prepare("SELECT * FROM project_knowledge WHERE kind='reported_knowledge' AND text<>'' ORDER BY updated_at DESC,key").all()) {
+    const identity=JSON.stringify([row.text.toLowerCase(),row.files_json,row.outcome,row.status]);
+    const canonical=canonicalByContent.get(identity);
+    if (!canonical) {canonicalByContent.set(identity,row.key);continue;}
+    // Retain the newest record, preserve other provenance via aliases.
+    db.prepare('INSERT OR IGNORE INTO project_knowledge_aliases VALUES (?,?,?)').run(row.key,canonical,JSON.stringify(row));
+    db.prepare('UPDATE project_knowledge_aliases SET canonical_key=? WHERE canonical_key=?').run(canonical,row.key);
+    db.prepare('INSERT OR IGNORE INTO project_knowledge_sources SELECT ?,session_id FROM project_knowledge_sources WHERE knowledge_key=?').run(canonical,row.key);
+    db.prepare('DELETE FROM project_knowledge_sources WHERE knowledge_key=?').run(row.key);
+    db.prepare('DELETE FROM project_knowledge WHERE key=?').run(row.key);
+  }
+};
+export const describeKnowledge = (row, root) => {
+  const files = parse(row.files_json,[]);
+  const freshness = knowledgeFreshness(root,parse(row.fingerprints_json,{}),files);
+  const outcome = row.outcome ?? (/^failed approach\s*:/i.test(row.text) || row.kind==='reported_blocker' ? 'failed' : 'unverified');
+  return {key:row.key,kind:row.kind,text:row.text,status:row.status,revision:row.revision,outcome,
+    recommendation:row.status==='invalidated' || outcome==='failed' ? 'avoid' : freshness!=='unchanged_files' || outcome!=='worked' ? 'recheck' : 'candidate',
+    freshness,verification:'agent_reported_history',files,evidence:row.evidence,
+    ...(row.invalidation_reason ? {invalidationReason:row.invalidation_reason} : {}),recordedAt:row.updated_at};
+};
+const possibleDuplicates = (db, key, text, files) => {
+  const words = terms(text);
+  if (words.size < 3) return [];
+  return selectRelevantRows(db,'project_knowledge',words).filter(row => row.key !== key && row.kind==='reported_knowledge')
+    .filter(row => {
+      const otherFiles = parse(row.files_json,[]);
+      if (files.length && otherFiles.length && !files.some(f=>otherFiles.includes(f))) return false;
+      const other = terms(row.text);
+      const overlap = [...words].filter(w=>other.has(w)).length;
+      return overlap >= 3 && overlap / new Set([...words,...other]).size >= 0.6;
+    }).slice(0,5).map(row=>({key:row.key,revision:row.revision,status:row.status,outcome:row.outcome}));
+};
+
 const addSource = (db, key, sessionId) => {
   if (sessionId) db.prepare('INSERT OR IGNORE INTO project_knowledge_sources VALUES (?,?)').run(key, sessionId);
 };
@@ -71,7 +135,7 @@ export const currentSessionKnowledge = (db, snapshot) => {
     result[field] = [...new Set((snapshot[field] ?? []).flatMap(text=>{
       const id = factHash(kind,text);
       const replacement = rows.find(row=>row.origin_hash===id || parse(row.superseded_hashes_json,[]).includes(id));
-      return replacement ? (replacement.status==='active' ? [replacement.text] : []) : [text];
+      return replacement ? (replacement.status==='active' && replacement.outcome!=='failed' ? [replacement.text] : []) : [text];
     }))];
   }
   return result;
@@ -83,8 +147,10 @@ export const storeReportedLesson = (db, item, root, { legacy = false } = {}) => 
   const files = getFiles(item.files, root);
   const goal = compact(item.goal);
   const scopes = [...new Set(files.map(file => path.relative(root,findProject(root,file) ?? root).replace(/\\/g,'/')))].sort();
+  const existingExplicit = db.prepare("SELECT key FROM project_knowledge WHERE kind='reported_knowledge' AND lower(text)=lower(?) AND files_json=? LIMIT 1").get(text,JSON.stringify(files));
+  if (existingExplicit) { addSource(db,existingExplicit.key,item.sessionId); return; }
   const explicit = item.sessionId && db.prepare(`SELECT k.key FROM project_knowledge k
-    JOIN project_knowledge_sources s ON s.knowledge_key=k.key WHERE s.session_id=? AND k.kind='reported_knowledge' AND k.status='active' AND k.text=? LIMIT 1`).get(item.sessionId,text);
+    JOIN project_knowledge_sources s ON s.knowledge_key=k.key WHERE s.session_id=? AND k.kind='reported_knowledge' AND k.text=? LIMIT 1`).get(item.sessionId,text);
   if (explicit) return;
   const originHash = factHash(item.kind,text);
   const origin = item.sessionId && db.prepare(`SELECT k.key FROM project_knowledge k
@@ -96,14 +162,14 @@ export const storeReportedLesson = (db, item, root, { legacy = false } = {}) => 
   if (existing?.kind === item.kind && existing.status === 'active') {
     const merged = [...new Set([...parse(existing.files_json,[]),...files])].sort().slice(0,40);
     db.prepare('UPDATE project_knowledge SET files_json=?,search_text=? WHERE key=?')
-      .run(JSON.stringify(merged),searchText(existing.text,existing.goal,merged),key);
+      .run(JSON.stringify(merged),searchText(existing.key,existing.text,merged),key);
   }
   const at = item.recordedAt || new Date().toISOString();
   // Exact duplicates share one durable knowledge row, not one row per session.
   // Never reactivate an explicitly invalidated or replaced lesson from a stale checkpoint.
   db.prepare(`INSERT OR IGNORE INTO project_knowledge
     (key,kind,text,goal,origin_hash,files_json,search_text,recorded_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?)`).run(key, item.kind, text, goal, originHash, JSON.stringify(files), searchText(text,goal,files),at,at);
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(key, item.kind, text, goal, originHash, JSON.stringify(files), searchText(key,text,files),at,at);
   addSource(db,key,item.sessionId);
 };
 
@@ -150,57 +216,114 @@ export const migrateProjectKnowledge = (db, root) => {
   db.prepare("DELETE FROM meta WHERE key IN ('checkpoint_lessons_v1','observed_test_history_v1')").run();
 };
 
+const validateFiles = (files,root) => {
+  if (files === undefined) return;
+  for (const file of files) {
+    if (!getFiles([file],root).length) throw new Error('Knowledge file is outside the project: '+file);
+    // Check existing ancestors as well, including missing files under symlinks.
+    let candidate = path.resolve(root,file);
+    while (!fs.existsSync(candidate) && candidate !== path.dirname(candidate)) candidate = path.dirname(candidate);
+    const relative = path.relative(fs.realpathSync(root),fs.realpathSync(candidate));
+    if (relative === '..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative)) throw new Error('Knowledge file is outside the project: '+file);
+  }
+};
+const isIdentical = ({old,status,outcome,evidence,text,files,fingerprints}) =>
+  old?.kind==='reported_knowledge' && old.status===status && old.outcome===outcome && old.text===text
+    && (status==='invalidated' ? old.invalidation_reason : old.evidence)===evidence
+    && old.files_json===JSON.stringify(files) && old.fingerprints_json===JSON.stringify(fingerprints);
+
 export const planKnowledgeChanges = (db, entries, root) => {
   if (entries === undefined) return [];
   if (!Array.isArray(entries) || entries.length > 12) throw new Error('knowledge must contain at most 12 changes per checkpoint.');
   const seen = new Set();
   return entries.map(item => {
-    const key = String(item?.key ?? '').trim();
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9:_.\/-]{2,159}$/.test(key) || compact(key)!==key || seen.has(key)) throw new Error('Knowledge keys must be unique, stable component/problem identifiers.');
+    const requestedKey = String(item?.key ?? '').trim();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9:_.\/-]{2,159}$/.test(requestedKey) || compact(requestedKey)!==requestedKey) throw new Error('Knowledge keys must be unique, stable component/problem identifiers.');
+    const key = canonicalKey(db,requestedKey);
+    if (seen.has(key)) throw new Error('Duplicate canonical knowledge key: '+key);
     seen.add(key);
     const old = db.prepare('SELECT * FROM project_knowledge WHERE key=?').get(key);
-    if (old && old.revision !== item.expectedRevision) throw new Error(`Knowledge revision conflict for ${key}: expectedRevision=${old.revision} is required.`);
-    if (!old && item.expectedRevision !== undefined) throw new Error(`Knowledge key not found: ${key}.`);
     const status = item.status ?? 'active';
+    const outcome = item.outcome ?? old?.outcome ?? 'unverified';
     const evidence = compact(item.evidence);
-    const text = compact(item.summary);
-    if (!['active','invalidated'].includes(status) || !meaningful(evidence) || (status === 'active' && !meaningful(text))) throw new Error('Knowledge requires a meaningful summary and evidence; invalidation requires evidence.');
+    const text = status==='invalidated' ? old?.text ?? '' : compact(item.summary);
+    if (!['active','invalidated'].includes(status) || !['worked','failed','partial','unverified'].includes(outcome) || !meaningful(evidence) || (status === 'active' && !meaningful(text))) throw new Error('Knowledge requires a meaningful summary, outcome and evidence; invalidation requires evidence.');
     if (status === 'invalidated' && !old) throw new Error('Cannot invalidate an unknown knowledge key.');
+    validateFiles(item.files,root);
     const files = getFiles(item.files ?? parse(old?.files_json, []),root);
-    return { key, old, status, evidence, text, files };
+    const fingerprints = status==='invalidated' ? parse(old?.fingerprints_json,{}) : fingerprint(root,files);
+    const plan = {key,requestedKey,old,status,outcome,evidence,text,files,fingerprints};
+    if (old && old.revision !== item.expectedRevision && !(item.expectedRevision===undefined && isIdentical(plan))) throw new Error(`Knowledge revision conflict for ${key}: expectedRevision=${old.revision} is required.`);
+    if (!old && item.expectedRevision !== undefined) throw new Error(`Knowledge key not found: ${key}.`);
+    return plan;
   });
 };
 
-export const applyKnowledgeChanges = (db, plans, root, sessionId, goal) => {
+export const applyKnowledgeChanges = (db, plans, _root, sessionId) => {
   const changed = [];
-  for (const {key,old,status,evidence,text,files} of plans) {
+  for (const plan of plans) {
+    const {key,requestedKey,old,status,outcome,evidence,text,files,fingerprints} = plan;
     const at = new Date().toISOString();
-    const effectiveText = status === 'invalidated' ? '' : text;
-    const effectiveGoal = status === 'invalidated' ? '' : compact(goal);
-    const fingerprints = status === 'active' ? fingerprint(root,files) : {};
-    if (old && old.status === status && old.kind === 'reported_knowledge' && old.text === effectiveText
-        && old.evidence === evidence && old.files_json === JSON.stringify(files)
-        && old.fingerprints_json === JSON.stringify(fingerprints)) {
+    if (!old) {
+      const duplicate = exactDuplicate(db,text,files,outcome,key);
+      if (duplicate) {
+        db.prepare('INSERT INTO project_knowledge_aliases VALUES (?,?,?)').run(key,duplicate.key,JSON.stringify({evidence,recordedAt:at}));
+        addSource(db,duplicate.key,sessionId);
+        changed.push({key:duplicate.key,requestedKey,duplicateOf:duplicate.key,revision:duplicate.revision,status:duplicate.status,outcome:duplicate.outcome,unchanged:true,
+          warning:'Exact duplicate; canonical knowledge retained. Review its revision before changing it.'});
+        continue;
+      }
+    }
+    const duplicates = possibleDuplicates(db,key,text,files);
+    const details = {...(requestedKey!==key ? {requestedKey} : {}),...(duplicates.length ? {possibleDuplicates:duplicates} : {})};
+    if (isIdentical(plan)) {
       addSource(db,key,sessionId);
-      changed.push({key,revision:old.revision,status,unchanged:true});
+      changed.push({key,revision:old.revision,status,outcome,unchanged:true,...details});
       continue;
     }
+    // A materially changed record keeps compact audit history, not time-expiring active facts.
+    if (old) db.prepare('INSERT INTO project_knowledge_revisions VALUES (?,?,?)').run(key,old.revision,JSON.stringify(old));
     const revision = (old?.revision ?? 0) + 1;
     const superseded = [...new Set([...parse(old?.superseded_hashes_json,[]),
-      ...(old?.text && old.text !== effectiveText ? ['reported_completed','reported_decision'].map(kind=>factHash(kind,old.text)) : [])])];
+      ...(old?.text && old.text !== text ? ['reported_completed','reported_decision'].map(kind=>factHash(kind,old.text)) : [])])];
     db.prepare(`INSERT INTO project_knowledge
-      (key,kind,text,goal,files_json,evidence,fingerprints_json,search_text,status,revision,recorded_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET
+      (key,kind,text,goal,files_json,evidence,fingerprints_json,search_text,status,revision,recorded_at,updated_at,outcome,invalidation_reason)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET
       kind=excluded.kind,text=excluded.text,goal=excluded.goal,files_json=excluded.files_json,evidence=excluded.evidence,
       fingerprints_json=excluded.fingerprints_json,search_text=excluded.search_text,status=excluded.status,
-      revision=excluded.revision,updated_at=excluded.updated_at`)
-      .run(key,'reported_knowledge',effectiveText,effectiveGoal,JSON.stringify(files),evidence,JSON.stringify(fingerprints),
-        searchText(key,effectiveText,effectiveGoal,files,evidence),status,revision,old?.recorded_at ?? at,at);
+      revision=excluded.revision,updated_at=excluded.updated_at,outcome=excluded.outcome,invalidation_reason=excluded.invalidation_reason`)
+      .run(key,'reported_knowledge',text,'',JSON.stringify(files),status==='invalidated' ? old.evidence : evidence,JSON.stringify(fingerprints),
+        searchText(key,text,files),status,revision,old?.recorded_at ?? at,at,outcome,status==='invalidated' ? evidence : '');
     db.prepare('UPDATE project_knowledge SET superseded_hashes_json=? WHERE key=?').run(JSON.stringify(superseded),key);
+    db.prepare('DELETE FROM project_knowledge_revisions WHERE knowledge_key=? AND revision NOT IN (SELECT revision FROM project_knowledge_revisions WHERE knowledge_key=? ORDER BY revision DESC LIMIT 8)').run(key,key);
     addSource(db,key,sessionId);
-    changed.push({key,revision,status});
+    changed.push({key,revision,status,outcome,...details});
   }
   return changed;
+};
+
+export const readKnowledge = (db,root,{key,query,status,outcome,freshness,offset=0,limit=10}={}) => {
+  const canonical = key ? canonicalKey(db,key) : null;
+  if (!canonical && !query && !freshness) {
+    const where = [], args = [];
+    if(status) {where.push('status=?');args.push(status);}
+    if(outcome) {where.push('outcome=?');args.push(outcome);}
+    const filter=where.length?' WHERE '+where.join(' AND '):'';
+    const total=db.prepare('SELECT count(*) AS total FROM project_knowledge'+filter).get(...args).total;
+    const entries=db.prepare('SELECT * FROM project_knowledge'+filter+' ORDER BY updated_at DESC,key LIMIT ? OFFSET ?').all(...args,limit,offset).map(row=>describeKnowledge(row,root));
+    return {success:true,entries,total,nextOffset:offset+limit<total?offset+limit:null};
+  }
+  let rows = canonical ? [db.prepare('SELECT * FROM project_knowledge WHERE key=?').get(canonical)].filter(Boolean)
+    : query ? selectRelevantRows(db,'project_knowledge',terms(query))
+    : db.prepare('SELECT * FROM project_knowledge ORDER BY updated_at DESC,key').all();
+  rows = rows.filter(row=>(!status || row.status===status)&&(!outcome || row.outcome===outcome));
+  if (freshness) rows = rows.filter(row=>knowledgeFreshness(root,parse(row.fingerprints_json,{}),parse(row.files_json,[]))===freshness);
+  const entries = rows.slice(offset,offset+limit).map(row=>describeKnowledge(row,root));
+  return {success:true,entries,total:rows.length,nextOffset:offset+limit<rows.length ? offset+limit : null,
+    ...(query ? {searchLimit:250} : {}),
+    ...(key && entries.length ? {history:db.prepare('SELECT snapshot_json FROM project_knowledge_revisions WHERE knowledge_key=? ORDER BY revision DESC').all(canonical).map(row=>describeKnowledge(parse(row.snapshot_json,{}),root)),
+      aliases:db.prepare('SELECT alias_key FROM project_knowledge_aliases WHERE canonical_key=? ORDER BY alias_key LIMIT 25').all(canonical).map(row=>row.alias_key),
+      ...(key!==canonical ? {aliasProvenance:parse(db.prepare('SELECT original_json FROM project_knowledge_aliases WHERE alias_key=?').get(key)?.original_json,null)} : {})} : {})};
 };
 
 export const selectRelevantRows = (db, table, query, { activeOnly = false, relativeScope = '' } = {}) => {

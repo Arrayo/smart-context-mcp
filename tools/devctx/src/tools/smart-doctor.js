@@ -65,7 +65,7 @@ const readMaintenanceSnapshot = async ({ filePath, storageHealth }) => {
     return { available: false, reason: 'missing' };
   }
 
-  if (['locked', 'corrupted', 'unavailable', 'unknown'].includes(storageHealth.issue)) {
+  if (['locked', 'corrupted', 'unavailable', 'unknown', 'migration_pending', 'schema_newer'].includes(storageHealth.issue)) {
     return { available: false, reason: storageHealth.issue };
   }
 
@@ -265,6 +265,9 @@ const buildStorageCheck = (storageHealth) => {
       sizeBytes: storageHealth.sizeBytes,
       softMaxBytes: storageHealth.softMaxBytes,
       integrity: storageHealth.integrity ?? null,
+      schemaVersion: storageHealth.schemaVersion ?? null,
+      targetSchemaVersion: storageHealth.targetSchemaVersion ?? null,
+      missingTables: storageHealth.missingTables ?? [],
     },
   });
 };
