@@ -1000,9 +1000,9 @@ describe('smart_search session-aware rerank', { skip: SKIP_SQLITE_TESTS }, () =>
 // ---------------------------------------------------------------------------
 
 describe('smart_search confidence and provenance', () => {
-  it('returns no retrievalConfidence when rg succeeds (high is omitted)', async () => {
+  it('reports calibrated retrievalConfidence when rg succeeds', async () => {
     const result = await smartSearch({ query: 'smartSearch', cwd: 'tools/devctx/src' });
-    assert.equal(result.retrievalConfidence, undefined, 'high confidence is omitted from response');
+    assert.ok(['high', 'medium', 'low'].includes(result.retrievalConfidence));
     assert.ok(result.totalMatches > 0);
   });
 

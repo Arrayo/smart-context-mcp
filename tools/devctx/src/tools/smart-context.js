@@ -30,6 +30,8 @@ import {
 } from '../diff-analysis.js';
 import {
   inferIntent,
+  conceptQueryTerms,
+  isQueryStopWord,
   extractSymbolCandidates,
   extractSearchQueries,
   extractTechnicalAliases,
@@ -448,6 +450,7 @@ export const smartContext = async ({
   maxTokens = 12000,
   tokenBudget,
   entryFile,
+  cwd,
   diff,
   detail = 'balanced',
   include,
@@ -462,6 +465,10 @@ export const smartContext = async ({
   const normalizedTokenBudget = normalizeTokenBudget(tokenBudget);
   const budgetWindow = resolveTokenBudgetWindow({ tokenBudget: normalizedTokenBudget, maxTokens });
   const effectiveMaxTokens = budgetWindow.effectiveMaxTokens ?? 12000;
+
+  if (cwd !== undefined && (paths || diff || prefetch) && resolveSafePath(cwd, projectRoot) !== projectRoot) {
+    return { success: false, error: 'Nested cwd is supported for task retrieval only; paths, diff and prefetch use the workspace root.' };
+  }
 
   if (paths && typeof paths === 'object' && paths.from && paths.to && !task) {
     if (progress) {
@@ -497,7 +504,9 @@ export const smartContext = async ({
   }
   
   const resolvedIntent = (intent && VALID_INTENTS.has(intent)) ? intent : inferIntent(task);
-  const root = selectWorkspaceScope({ root: projectRoot, task, entryFile, diff, prefetch });
+  const root = cwd !== undefined
+    ? resolveSafePath(cwd, projectRoot)
+    : selectWorkspaceScope({ root: projectRoot, task, entryFile, diff, prefetch, workingDirectory: process.cwd() });
   const scope = path.relative(projectRoot, root).replace(/\\/g, '/');
   const displayPath = rel => scope ? `${scope}/${rel}` : rel;
   const detailMode = VALID_DETAIL_MODES.has(detail) ? detail : 'balanced';
@@ -576,6 +585,11 @@ export const smartContext = async ({
     const queries = extractSearchQueries(task);
     const expandedQueries = extractExpandedQueries(task);
     const fallbackKeywords = extractKeywordQueries(task, { allowIntentKeywords: true });
+    const conceptTerms = conceptQueryTerms(task);
+    const conceptQuery = conceptTerms.length >= 2 && conceptTerms.length <= 8 && !literalPatterns.length
+      && !extractSymbolCandidates(task).some(symbol => !isQueryStopWord(symbol))
+      && (conceptTerms.length <= 4 || task.split(/\s+/).some(isQueryStopWord))
+      ? conceptTerms.join(' ') : null;
     const queryCandidates = uniqueList([
       ...literalPatterns,
       ...expandedQueries,
@@ -597,7 +611,8 @@ export const smartContext = async ({
     // Try the unused technical terms only if the initial search found no
     // usable files. Keep the extra work bounded and preserve exact evidence.
     const noInitialHits = !searchResults.some(result => result.topFiles?.length);
-    const onlyLowConfidence = searchResults.every(result => !result.topFiles?.length || ['low', 'none'].includes(result.retrievalConfidence));
+    const onlyLowConfidence = searchResults.every(result => !result.topFiles?.length
+      || (['low', 'none'].includes(result.retrievalConfidence) && !result.totalMatches));
     if (noInitialHits || onlyLowConfidence) {
       const remaining = uniqueList([...extractTechnicalAliases(task), ...fallbackKeywords])
         .filter(query => !queryCandidates.includes(query)).slice(0, 4);
@@ -658,6 +673,23 @@ export const smartContext = async ({
     primarySeeds = [...seedMap.values()]
       .sort((a, b) => a.queryIdx - b.queryIdx || a.rankIdx - b.rankIdx || a.rel.localeCompare(b.rel))
       .map(({ queryIdx: _queryIdx, rankIdx: _rankIdx, ...seed }) => seed);
+    // A coherent, clearly leading filename/symbol is a better seed than
+    // unrelated files containing individual common words. Graph expansion
+    // supplies its actual dependencies, consumers and tests afterwards.
+    const conceptResult = conceptQuery
+      ? (searchResults[queryCandidates.indexOf(conceptQuery)] ?? (await runQueries([conceptQuery]))[0])
+      : null;
+    const anchor = conceptResult?.topFiles?.[0];
+    if (!entryFile && !literalPatterns.length && !extractSymbolCandidates(task).some(symbol => !isQueryStopWord(symbol))
+        && conceptResult?.retrievalConfidence === 'high'
+        && (anchor?.scoreBreakdown?.wordCoverage ?? 0) >= 0.6
+        && !/\b(?:compare|versus|vs|between|across|comparar|entre)\b/i.test(task)) {
+      primarySeeds = [{
+        rel: path.relative(root, anchor.file).replace(/\\/g, '/'),
+        absPath: anchor.file,
+        evidence: [{ type: 'searchHit', query: conceptQuery, rank: 1 }],
+      }];
+    }
     searchIndexFreshness = mergeIndexFreshness(searchResults.map((result) => result.indexFreshness));
   }
 

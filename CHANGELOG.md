@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.4.0] - 2026-12-21
+
+- Weight distinct expanded query terms by observed file frequency and remove English/Spanish stopwords from natural-language queries; preserve literal needle searches.
+- Rank partial filename, directory and declaration coverage; calibrate retrieval confidence using evidence strength, rank separation and freshness.
+- Anchor clear prose requests to a leading file and its real graph neighbors rather than unrelated keyword matches.
+- Expose JavaScript diagnostic coverage and respect jsconfig/checkJs and per-file directives.
+- Automatically scope retrieval to the nearest identifiable application, while allowing explicit workspace-wide queries.
+
 ## [2.3.0] - 2026-12-21
 
 - Isolate explicit task identities, fail mismatched requests, and recall bounded project-local checkpoint lessons and observed test outcomes automatically; retain a newer observed status alongside superseded test failures.
