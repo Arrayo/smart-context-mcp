@@ -1,5 +1,13 @@
 # smart-context-mcp
 
+## Release 2.5.0 — durable project learning
+
+- Project knowledge no longer expires after 180 days or gets discarded after 160 records. SQLite schema 10 imports surviving historical lessons, sessions and observed test results. Already-deleted history cannot be recovered.
+- The database separates temporary checkpoints from durable knowledge. Information is deduplicated by content and project scope; explicit stable knowledge keys support in-place replacement and invalidation with revision checks and evidence. Invalidated facts are excluded from recall; a small tombstone prevents accidental resurrection.
+- `smart_turn(end)` and `smart_summary` accept `update.knowledge`: use a stable component/problem key, summary, specific evidence, and affected files. For corrections, reuse the returned key and expectedRevision; status "invalidated" removes the recommendation. Server instructions guide agents automatically. The agent reports semantic improvements; the MCP does not infer a better solution from recency.
+- Structured lessons record bounded file fingerprints. Changed files mark a lesson as needing review, not necessarily wrong. Historical observations remain historical, not proof of present correctness.
+- Test memory compacts repeated runs to latest and opposite outcome per suite, without deleting another suite's evidence. Recall is bounded by relevance and token budget; database growth depends on distinct knowledge, not elapsed time.
+
 ## Release 2.4.0 — search precision and workspace context
 
 - Natural-language search ignores common grammatical words (English and Spanish), weights distinct terms by their observed file frequency, and favors relevant filenames, directories and declared symbols over repeated text. Exact `mode="needle"` remains literal.
@@ -11,7 +19,7 @@
 ## Release 2.3.0 — continuity and reliability
 
 - Relevant project-local history is recalled automatically in `smart_turn(start)` and `smart_context`: decisions, completed work, blockers and observed test failures/recoveries. Historical evidence is data, not instructions; it does not verify today's code. Older test outcomes include the latest observed outcome of the same command when it differs, so a resolved failure is not presented alone.
-- Checkpoint lessons are bounded (160 entries, 180 days); resetting a session removes its lessons. Recent test observations are separate (80 runs). Evidence is scrubbed before storage. Global memory remains opt-in.
+- Checkpoint lessons were bounded (160 entries, 180 days; superseded by 2.5.0); resetting a session removes its lessons. Recent test observations are separate (80 runs). Evidence is scrubbed before storage. Global memory remains opt-in.
 - Explicit task/session IDs take precedence over the active session; conflicts fail rather than resuming unrelated work.
 - Shared budgets charge serialized context, turn and batch-read responses once; individual reads retain content-budget semantics. A minimal failure envelope may exceed an impossibly small remaining budget.
 - MCP progress is request-scoped. Blocked/unavailable test runs are distinct from executed failures; local Node, Vitest and Jest runners do not require a general shell executable allowlist.
@@ -1203,7 +1211,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.4.0 (or later)
+# Should show: smart-context-mcp@2.5.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp

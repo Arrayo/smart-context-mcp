@@ -50,6 +50,7 @@ const SERVER_INSTRUCTIONS = `devctx — compressed context, search, and session 
 smart_turn (session continuity — read this before calling):
 - START: phase "start". Pass prompt (current goal). ensureSession true recommended when you want persistence. Use at the beginning of substantial work or when resuming after a break — not for one-line fixes or single-shot questions.
 - END: phase "end". Pass event: milestone | blocker | task_complete. Pass sessionId if you have it; include update (nextStep, completed, etc.) when checkpointing progress. Call after a meaningful slice of work (close a phase), not after every trivial edit.
+- LEARN: At meaningful checkpoints, use update.knowledge only for reusable technical solutions, architectural decisions, and evidenced corrections. Reuse key and revision from priorKnowledge when improves or invalidates it; provide specific evidence and affected files. Do not save routine task status or speculate. A changed file is a reason to recheck, not proof of failure.
 - SKIP smart_turn entirely for trivial or same-session point tasks (the tool schema also warns about this).
 - smart_resume is the cheap shortcut for the first prompt of a substantial task — equivalent to smart_turn(start, ensureSession=true, verbosity=minimal).
 
@@ -553,7 +554,7 @@ export const createDevctxServer = () => {
 
   registerTool(
     'smart_summary',
-    'Maintain compressed conversation state across turns. Actions: get (retrieve current/last session), update (create or replace a session; omitted fields are cleared), append (add to existing session), auto_append (append only if something meaningful changed), checkpoint (event-driven orchestration that decides whether to auto-persist), close (archive session without deleting its history), reset (clear session), list_sessions (show all sessions), compact (apply retention/compaction to SQLite events), cleanup_legacy (inspect or remove imported legacy JSON/JSONL files). Sessions persist in project-local SQLite with 30-day retention defaults. Auto-generates sessionId from goal if omitted. `get` auto-resumes the active session when present, otherwise falls back to the best saved session when unambiguous; pass `sessionId: "auto"` to accept the recommended session even when multiple recent candidates exist. Returns a resume summary capped at maxTokens (default 500) plus compression metadata (`truncated`, `compressionLevel`, `omitted`) and `schemaVersion`. Exposes `repoSafety`, `mutationSafety`, `degradedMode`, and `storageHealth` so agents can detect blocked, read-only, missing, oversized, locked, or corrupted local state. Tracks: goal, status, pinned context, unresolved questions, current focus, blockers, next step, completed steps, key decisions, and touched files.',
+    'Maintain compressed conversation state across turns. Actions: get (retrieve current/last session), update (create or replace a session; omitted fields are cleared), append (add to existing session), auto_append (append only if something meaningful changed), checkpoint (event-driven orchestration that decides whether to auto-persist), close (archive session without deleting its history), reset (clear session), list_sessions (show all sessions), compact (apply retention/compaction to SQLite events), cleanup_legacy (inspect or remove imported legacy JSON/JSONL files). Sessions persist in project-local SQLite with 30-day retention defaults. Auto-generates sessionId from goal if omitted. `get` auto-resumes the active session when present, otherwise falls back to the best saved session when unambiguous; pass `sessionId: "auto"` to accept the recommended session even when multiple recent candidates exist. Returns a resume summary capped at maxTokens (default 500) plus compression metadata (`truncated`, `compressionLevel`, `omitted`) and `schemaVersion`. Exposes `repoSafety`, `mutationSafety`, `degradedMode`, and `storageHealth` so agents can detect blocked, read-only, missing, oversized, locked, or corrupted local state. Tracks: goal, status, pinned context, unresolved questions, current focus, blockers, next step, completed steps, key decisions, and touched files. Durable learning is separate: update.knowledge accepts evidence, a stable key and expectedRevision for replacement or invalidation. It never expires merely due to age.',
     {
       action: z.enum(['get', 'update', 'append', 'auto_append', 'checkpoint', 'close', 'reset', 'list_sessions', 'compact', 'cleanup_legacy']),
       sessionId: z.string().optional(),
@@ -570,6 +571,14 @@ export const createDevctxServer = () => {
         blockers: z.array(z.string()).optional(),
         nextStep: z.string().optional(),
         touchedFiles: z.array(z.string()).optional(),
+        knowledge: z.array(z.object({
+          key: z.string().describe('Stable component/problem identifier or key from priorKnowledge; reuse instead of creating duplicates.'),
+          summary: z.string().optional().describe('Durable technical solution, not temporary task progress.'),
+          evidence: z.string().describe('Specific evidence for the solution, replacement or invalidation; do not claim unrun tests.'),
+          status: z.enum(['active', 'invalidated']).optional(),
+          expectedRevision: z.number().int().min(1).optional().describe('Required to update or invalidate existing knowledge; use the revision returned by priorKnowledge.'),
+          files: z.array(z.string()).optional(),
+        })).max(12).optional().describe('Only meaningful technical lessons. Replace improved knowledge using its key and revision.'),
       }).optional(),
       event: z.enum(['manual', 'milestone', 'decision', 'blocker', 'status_change', 'file_change', 'task_switch', 'task_complete', 'session_end', 'read_only', 'heartbeat']).optional(),
       force: z.boolean().optional(),
@@ -672,6 +681,14 @@ export const createDevctxServer = () => {
         blockers: z.array(z.string()).optional(),
         nextStep: z.string().optional(),
         touchedFiles: z.array(z.string()).optional(),
+        knowledge: z.array(z.object({
+          key: z.string().describe('Stable component/problem identifier or key from priorKnowledge; reuse instead of creating duplicates.'),
+          summary: z.string().optional().describe('Durable technical solution, not temporary task progress.'),
+          evidence: z.string().describe('Specific evidence for the solution, replacement or invalidation; do not claim unrun tests.'),
+          status: z.enum(['active', 'invalidated']).optional(),
+          expectedRevision: z.number().int().min(1).optional().describe('Required to update or invalidate existing knowledge; use the revision returned by priorKnowledge.'),
+          files: z.array(z.string()).optional(),
+        })).max(12).optional().describe('Only meaningful technical lessons. Replace improved knowledge using its key and revision.'),
       }).optional(),
       event: z.enum(['manual', 'milestone', 'decision', 'blocker', 'status_change', 'file_change', 'task_switch', 'task_complete', 'session_end', 'read_only', 'heartbeat']).optional(),
       force: z.boolean().optional(),

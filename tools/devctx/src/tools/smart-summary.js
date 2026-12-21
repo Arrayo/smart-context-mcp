@@ -1,3 +1,5 @@
+import { projectRoot } from '../utils/runtime-config.js';
+import { planKnowledgeChanges, applyKnowledgeChanges, currentSessionKnowledge } from '../project-knowledge-store.js';
 import { recordCheckpointLearning, forgetCheckpointLearning } from '../project-learning.js';
 import { countTokens } from '../tokenCounter.js';
 import { persistMetrics } from '../metrics.js';
@@ -1632,7 +1634,7 @@ export const smartSummary = async ({
         ? normalizeTaskHandoff(getLatestTaskHandoffRow(db, taskRecord.taskId))
         : null;
 
-      const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(session, maxTokens);
+      const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(currentSessionKnowledge(db, session), maxTokens);
       const rawTokens = countTokens(JSON.stringify(session));
       const summaryMetrics = buildSummaryMetrics(rawTokens, tokens);
 
@@ -1859,6 +1861,9 @@ export const smartSummary = async ({
         existingData = hydrateSession(getSessionRow(db, targetSessionId)) ?? {};
       }
 
+      let knowledgePlans;
+      try { knowledgePlans = planKnowledgeChanges(db, update.knowledge, projectRoot); }
+      catch (error) { return addRepoSafety({ action, success: false, error: error.message }); }
       const mergedData = action === 'append' || action === 'auto_append' || action === 'checkpoint'
         ? buildAppendData(existingData, update)
         : buildReplaceData(update);
@@ -1869,10 +1874,10 @@ export const smartSummary = async ({
         ? getAutoAppendChanges(existingData, mergedData)
         : checkpointDecision?.changedFields ?? [];
 
-      if (action === 'auto_append' && changedFields.length === 0) {
+      if (action === 'auto_append' && changedFields.length === 0 && !knowledgePlans.length) {
         const currentSession = hydrateSession(getSessionRow(db, targetSessionId)) ?? mergedData;
         const currentTask = currentSession.taskId ? normalizeTaskRow(getTaskRow(db, currentSession.taskId)) : null;
-        const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(currentSession, maxTokens);
+        const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(currentSessionKnowledge(db, currentSession), maxTokens);
         const rawTokens = countTokens(JSON.stringify(currentSession));
 
         const metrics = buildSummaryMetrics(rawTokens, tokens);
@@ -1908,10 +1913,10 @@ export const smartSummary = async ({
         });
       }
 
-      if (action === 'checkpoint' && !checkpointDecision.shouldPersist) {
+      if (action === 'checkpoint' && !checkpointDecision.shouldPersist && !knowledgePlans.length) {
         const currentSession = hydrateSession(getSessionRow(db, targetSessionId)) ?? mergedData;
         const currentTask = currentSession.taskId ? normalizeTaskRow(getTaskRow(db, currentSession.taskId)) : null;
-        const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(currentSession, maxTokens);
+        const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(currentSessionKnowledge(db, currentSession), maxTokens);
         const rawTokens = countTokens(JSON.stringify(currentSession));
 
         const metrics2 = buildSummaryMetrics(rawTokens, tokens);
@@ -1958,23 +1963,36 @@ export const smartSummary = async ({
         });
       }
 
-      const savedData = saveSession(db, targetSessionId, mergedData, {
-        action,
-        eventPayload: action === 'auto_append' || action === 'checkpoint'
-          ? {
-              ...update,
-              changedFields,
-              ...(action === 'checkpoint'
-                ? {
-                    checkpointEvent: checkpointDecision.event,
-                    checkpointReason: checkpointDecision.reason,
-                  }
-                : {}),
-            }
-          : update,
-      });
-      recordCheckpointLearning(db, savedData);
-      const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(savedData, maxTokens);
+      // A revision check and its write must be atomic, including between
+      // independent MCP processes. Do not retain structured learning payloads
+      // in duplicate session events.
+      const { knowledge: _knowledge, ...eventUpdate } = update;
+      let savedData, knowledgeChanges;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        knowledgePlans = planKnowledgeChanges(db, update.knowledge, projectRoot);
+        savedData = saveSession(db, targetSessionId, mergedData, {
+          action,
+          eventPayload: action === 'auto_append' || action === 'checkpoint'
+            ? { ...eventUpdate, changedFields,
+                ...(action === 'checkpoint' ? {
+                  checkpointEvent: checkpointDecision.event,
+                  checkpointReason: checkpointDecision.reason,
+                } : {}) }
+            : eventUpdate,
+        });
+        knowledgeChanges = applyKnowledgeChanges(db, knowledgePlans, projectRoot, targetSessionId, savedData.goal);
+        recordCheckpointLearning(db, {
+          ...savedData,
+          completed: mergeUniqueStrings(savedData.completed, update.completed),
+          decisions: mergeUniqueStrings(savedData.decisions, update.decisions),
+        });
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        return addRepoSafety({ action, success: false, error: error.message });
+      }
+      const { compressed, tokens, truncated, omitted, compressionLevel } = compressSummary(currentSessionKnowledge(db, savedData), maxTokens);
       const rawTokens = countTokens(JSON.stringify(savedData));
       const summaryMetrics = buildSummaryMetrics(rawTokens, tokens);
 
@@ -2011,13 +2029,14 @@ export const smartSummary = async ({
           task: normalizeTaskRow(getTaskRow(db, savedData.taskId)),
         } : {}),
         skipped: false,
+        ...(knowledgeChanges.length ? { knowledgeChanges } : {}),
         ...(action === 'auto_append' || action === 'checkpoint' ? { changedFields } : {}),
         ...(action === 'checkpoint'
           ? {
               checkpoint: {
                 event: checkpointDecision.event,
                 shouldPersist: true,
-                reason: checkpointDecision.reason,
+                reason: knowledgeChanges.length && !checkpointDecision.shouldPersist ? 'Durable knowledge change persisted.' : checkpointDecision.reason,
                 score: checkpointDecision.score,
                 threshold: checkpointDecision.threshold,
                 scoreByField: checkpointDecision.scoreByField,
