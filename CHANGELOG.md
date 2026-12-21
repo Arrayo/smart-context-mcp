@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.6.0] - 2026-12-21
+
+- Model evidence-reported outcomes separately from validity; preserve failed and invalidated lessons as explicit anti-patterns and retain bounded material revision history.
+- Resolve exact scoped duplicates through stable aliases; flag similar knowledge, make identical retries idempotent and guard conflicting updates and external paths.
+- Remove unrelated session goals from knowledge retrieval and normalize technical inflections and aliases. Add read-only knowledge inspection and relevant summary recall.
+- Diagnose pending SQLite migrations without recommending data deletion; migrate existing knowledge in place.
+- Expand regression coverage for migration, invalidation, deduplication, file freshness and project isolation.
+
 ## [2.5.0] - 2026-12-21
 
 - Migrate surviving project lessons and test history into durable, deduplicated SQLite tables; remove age and global FIFO knowledge limits.

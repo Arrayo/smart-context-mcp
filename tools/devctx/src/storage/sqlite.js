@@ -4,10 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { projectRoot } from '../utils/runtime-config.js';
-import { KNOWLEDGE_SCHEMA, migrateProjectKnowledge } from '../project-knowledge-store.js';
+import { KNOWLEDGE_SCHEMA, migrateProjectKnowledge, KNOWLEDGE_V11_SCHEMA, migrateKnowledgeV11 } from '../project-knowledge-store.js';
 
 export const STATE_DB_FILENAME = 'state.sqlite';
-export const SQLITE_SCHEMA_VERSION = 10;
+export const SQLITE_SCHEMA_VERSION = 11;
 export const ACTIVE_SESSION_SCOPE = 'project';
 export const STATE_DB_SOFT_MAX_BYTES = 32 * 1024 * 1024;
 const STATE_DB_BUSY_TIMEOUT_MS = 1000;
@@ -23,6 +23,8 @@ export const EXPECTED_TABLES = [
   'metrics_events',
   'outputs',
   'project_knowledge',
+  'project_knowledge_aliases',
+  'project_knowledge_revisions',
   'project_knowledge_sources',
   'project_test_evidence',
   'read_cache',
@@ -324,6 +326,7 @@ const MIGRATIONS = [
     ],
   },
   { version: 10, statements: KNOWLEDGE_SCHEMA, apply: migrateProjectKnowledge },
+  { version: 11, statements: KNOWLEDGE_V11_SCHEMA, apply: migrateKnowledgeV11 },
 ];
 
 let sqliteModulePromise = null;
@@ -468,7 +471,7 @@ export const classifyStateDbError = (error, { filePath = getStateDbPath(), readO
       message: 'Project-local SQLite state appears corrupted or unreadable as a database.',
       recommendedActions: [
         'Back up .devctx/state.sqlite before removing or replacing it.',
-        'Delete the corrupted state file and let devctx recreate it, then re-import any legacy state if available.',
+        'Preserve the original database and recover from a verified backup or inspect a copy; do not delete project knowledge.',
       ],
       details: { errorMessage: message, readOnly, retriable: false },
     });
@@ -520,7 +523,10 @@ export const diagnoseStateStorage = async ({
       const quickCheckRows = db.prepare('PRAGMA quick_check(1)').all();
       const integrity = quickCheckRows?.[0]?.quick_check ?? quickCheckRows?.[0]?.quickCheck ?? 'unknown';
       const tables = listStateTables(db);
-      const missingTables = EXPECTED_TABLES.filter((table) => !tables.includes(table));
+      const schemaVersion = tables.includes('meta') ? getSchemaVersion(db) : null;
+      const expectedAtVersion = MIGRATIONS.filter(m=>m.version <= schemaVersion)
+        .flatMap(m=>m.statements.map(statement=>statement.match(/CREATE TABLE IF NOT EXISTS (\w+)/i)?.[1]).filter(Boolean));
+      const missingTables = (schemaVersion >= 1 && schemaVersion < SQLITE_SCHEMA_VERSION ? expectedAtVersion : EXPECTED_TABLES).filter(table=>!tables.includes(table));
 
       if (integrity !== 'ok' || missingTables.length > 0) {
         return buildStorageDiagnostic({
@@ -533,13 +539,19 @@ export const diagnoseStateStorage = async ({
             : 'Project-local SQLite state is missing expected schema tables.',
           recommendedActions: [
             'Back up .devctx/state.sqlite before attempting recovery.',
-            'Delete and recreate the local state if integrity issues persist after retrying.',
+            'Preserve the original state; inspect a copy or restore a verified backup before attempting repair.',
           ],
           integrity,
-          details: { missingTables },
+          details: { missingTables, schemaVersion },
         });
       }
 
+      if (schemaVersion >= 1 && schemaVersion !== SQLITE_SCHEMA_VERSION) return buildStorageDiagnostic({
+        ...base,filePath,issue:schemaVersion < SQLITE_SCHEMA_VERSION ? 'migration_pending' : 'schema_newer',status:'warning',
+        message:schemaVersion < SQLITE_SCHEMA_VERSION ? 'SQLite state is healthy; a schema migration is pending.' : 'SQLite state was created by a newer version.',
+        recommendedActions:[schemaVersion < SQLITE_SCHEMA_VERSION ? 'Back up state and run a normal persisted action to migrate it in place.' : 'Use a compatible newer server; do not downgrade or delete state.'],
+        integrity:'ok',details:{schemaVersion,targetSchemaVersion:SQLITE_SCHEMA_VERSION,missingTables:[]},
+      });
       return {
         ...base,
         integrity: 'ok',
@@ -656,6 +668,7 @@ export const runStateMigrations = (db) => {
     `);
 
     let currentVersion = getSchemaVersion(db);
+    if (currentVersion > SQLITE_SCHEMA_VERSION) throw new Error('State schema is newer than this server; upgrade without modifying the database.');
     for (const migration of MIGRATIONS) {
       if (migration.version <= currentVersion) {
         continue;

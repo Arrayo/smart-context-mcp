@@ -17,6 +17,7 @@ import { smartCode } from './tools/smart-code.js';
 import { smartOutput } from './tools/smart-output.js';
 import { globalMemory } from './tools/global-memory.js';
 import { startIndexWatcher, isWatchEnabled, setActiveWatcher } from './index-watcher.js';
+import { inspectProjectKnowledge } from './project-learning.js';
 import { smartSummary } from './tools/smart-summary.js';
 import { smartStatus } from './tools/smart-status.js';
 import { smartDoctor } from './tools/smart-doctor.js';
@@ -50,7 +51,7 @@ const SERVER_INSTRUCTIONS = `devctx — compressed context, search, and session 
 smart_turn (session continuity — read this before calling):
 - START: phase "start". Pass prompt (current goal). ensureSession true recommended when you want persistence. Use at the beginning of substantial work or when resuming after a break — not for one-line fixes or single-shot questions.
 - END: phase "end". Pass event: milestone | blocker | task_complete. Pass sessionId if you have it; include update (nextStep, completed, etc.) when checkpointing progress. Call after a meaningful slice of work (close a phase), not after every trivial edit.
-- LEARN: At meaningful checkpoints, use update.knowledge only for reusable technical solutions, architectural decisions, and evidenced corrections. Reuse key and revision from priorKnowledge when improves or invalidates it; provide specific evidence and affected files. Do not save routine task status or speculate. A changed file is a reason to recheck, not proof of failure.
+- LEARN: At meaningful checkpoints, use update.knowledge only for reusable technical solutions, architectural decisions, and evidenced corrections. Reuse key and revision from priorKnowledge when improves or invalidates it; provide specific evidence and affected files. Record outcome=worked/failed/partial/unverified with evidence; failed or invalidated lessons mean avoid, not solutions. Use smart_knowledge to inspect related keys/revisions before adding a new one. freshness=needs_review means files changed; unchanged_files is not verification. verification=agent_reported_history or past_test_run_not_current_verification is historical, not a current verified result. Do not save routine task status or speculate.
 - SKIP smart_turn entirely for trivial or same-session point tasks (the tool schema also warns about this).
 - smart_resume is the cheap shortcut for the first prompt of a substantial task — equivalent to smart_turn(start, ensureSession=true, verbosity=minimal).
 
@@ -575,8 +576,9 @@ export const createDevctxServer = () => {
           key: z.string().describe('Stable component/problem identifier or key from priorKnowledge; reuse instead of creating duplicates.'),
           summary: z.string().optional().describe('Durable technical solution, not temporary task progress.'),
           evidence: z.string().describe('Specific evidence for the solution, replacement or invalidation; do not claim unrun tests.'),
-          status: z.enum(['active', 'invalidated']).optional(),
-          expectedRevision: z.number().int().min(1).optional().describe('Required to update or invalidate existing knowledge; use the revision returned by priorKnowledge.'),
+          outcome: z.enum(['worked', 'failed', 'partial', 'unverified']).optional().describe('Report actual outcome; failed attempts are anti-patterns, not solutions. Default unverified.'),
+          status: z.enum(['active', 'invalidated']).optional().describe('Invalidation preserves the old lesson and reason as an anti-pattern.'),
+          expectedRevision: z.number().int().min(1).optional().describe('Required for material updates or invalidation; identical retries need no revision. Get it from smart_knowledge or priorKnowledge.'),
           files: z.array(z.string()).optional(),
         })).max(12).optional().describe('Only meaningful technical lessons. Replace improved knowledge using its key and revision.'),
       }).optional(),
@@ -626,6 +628,25 @@ export const createDevctxServer = () => {
         nextStep,
         touchedFiles,
       })),
+  );
+
+  registerTool(
+    'smart_knowledge',
+    'Inspect durable local project knowledge without writing. Search by technical terms or list by outcome/status/freshness; get a stable key to inspect revision history and aliases. Before creating a new key, look for related knowledge; reuse the current revision when improving it. Never treat failed/invalidated knowledge as a solution. freshness=needs_review means files changed; unchanged_files is not test verification.',
+    {
+      action: z.enum(['get','list','search']),
+      key: z.string().optional(),
+      query: z.string().optional(),
+      status: z.enum(['active','invalidated']).optional(),
+      outcome: z.enum(['worked','failed','partial','unverified']).optional(),
+      freshness: z.enum(['unverified','unchanged_files','needs_review']).optional(),
+      offset: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(25).optional(),
+    },
+    async ({action,key,query,...options}) => asTextResult(
+      action==='get' && !key || action==='search' && !query
+        ? {success:false,error:action==='get' ? 'key is required' : 'query is required'}
+        : await inspectProjectKnowledge({...options,key:action==='get'?key:undefined,query:action==='search'?query:undefined})),
   );
 
   registerTool(
@@ -685,8 +706,9 @@ export const createDevctxServer = () => {
           key: z.string().describe('Stable component/problem identifier or key from priorKnowledge; reuse instead of creating duplicates.'),
           summary: z.string().optional().describe('Durable technical solution, not temporary task progress.'),
           evidence: z.string().describe('Specific evidence for the solution, replacement or invalidation; do not claim unrun tests.'),
-          status: z.enum(['active', 'invalidated']).optional(),
-          expectedRevision: z.number().int().min(1).optional().describe('Required to update or invalidate existing knowledge; use the revision returned by priorKnowledge.'),
+          outcome: z.enum(['worked', 'failed', 'partial', 'unverified']).optional().describe('Report actual outcome; failed attempts are anti-patterns, not solutions. Default unverified.'),
+          status: z.enum(['active', 'invalidated']).optional().describe('Invalidation preserves the old lesson and reason as an anti-pattern.'),
+          expectedRevision: z.number().int().min(1).optional().describe('Required for material updates or invalidation; identical retries need no revision. Get it from smart_knowledge or priorKnowledge.'),
           files: z.array(z.string()).optional(),
         })).max(12).optional().describe('Only meaningful technical lessons. Replace improved knowledge using its key and revision.'),
       }).optional(),

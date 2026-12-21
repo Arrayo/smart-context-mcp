@@ -430,7 +430,7 @@ Prefer devctx MCP for non-trivial tasks:
 - smart_context(...) or smart_search(intent=...) to build context cheaply
 - smart_read(outline|signatures|symbol) before full reads
 - smart_shell instead of Shell for safe diagnostics
-- smart_turn(end, event=milestone) after meaningful progress; use update.knowledge for durable technical solutions only, with evidence, affected files and a stable key. Reuse key + revision from priorKnowledge to improve or invalidate it; do not save routine status.
+- smart_turn(end, event=milestone) after meaningful progress; use update.knowledge for durable technical solutions only, with evidence, affected files and a stable key. Search related keys with smart_knowledge if needed; reuse key + revision to improve or invalidate. Set outcome=worked/failed/partial/unverified, never recommend failed or invalidated lessons. needs_review means files changed; unchanged_files and historical test evidence are not current verification. Do not save routine status.
 
 Tool substitution rules (use devctx INSTEAD of native tools):
 - smart_search OVER Grep/SemanticSearch for any codebase exploration or "how does X work" queries

@@ -708,7 +708,7 @@ const startTurn = async ({
   const includeRefreshedContext = !minimal || shouldIncludeRefreshedContextInMinimal({ continuity, summaryResult, mutationSafety, refreshedContext });
   const includeMessage = !minimal || mutationSafety?.blocked;
   const priorKnowledge = await recallProjectLearning({ task: prompt, sessionId: effectiveSessionId,
-    scope: selectWorkspaceScope({ root: projectRoot, task: prompt }), maxTokens: minimal ? 160 : 300 });
+    scope: selectWorkspaceScope({ root: projectRoot, task: prompt }), maxTokens: 240 });
 
   return attachSafetyMetadata({
     phase: 'start',
