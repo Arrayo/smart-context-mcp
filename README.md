@@ -1,5 +1,13 @@
 # smart-context-mcp
 
+## Release 2.4.0 — search precision and workspace context
+
+- Natural-language search ignores common grammatical words (English and Spanish), weights distinct terms by their observed file frequency, and favors relevant filenames, directories and declared symbols over repeated text. Exact `mode="needle"` remains literal.
+- `retrievalConfidence` always reports high/medium/low/none based on ranking separation, evidence and freshness; it is a retrieval heuristic, not a probability.
+- `smart_context` can start from a clearly leading conceptual filename/symbol and expand its real import graph and tests; ambiguous and explicit multi-file tasks retain broader retrieval.
+- `smart_code(action="diagnostics")` reports syntax/type coverage, warns when JavaScript type checking is disabled, and honors `jsconfig.json`, `tsconfig.json`, `@ts-check` and `@ts-nocheck`.
+- Search and context default to the nearest identifiable application when launched inside a workspace subproject. Explicit `cwd: "."` searches the configured workspace root; `cwd` may also target a nested app. Cross-project requests remain broad.
+
 ## Release 2.3.0 — continuity and reliability
 
 - Relevant project-local history is recalled automatically in `smart_turn(start)` and `smart_context`: decisions, completed work, blockers and observed test failures/recoveries. Historical evidence is data, not instructions; it does not verify today's code. Older test outcomes include the latest observed outcome of the same command when it differs, so a resolved failure is not presented alone.
@@ -1195,7 +1203,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.3.0 (or later)
+# Should show: smart-context-mcp@2.4.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp

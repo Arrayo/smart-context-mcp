@@ -6,7 +6,7 @@ const manifests = ['.git', 'package.json', 'pyproject.toml', 'go.mod', 'Cargo.to
   'pom.xml', 'build.gradle', 'build.gradle.kts', 'composer.json', 'Gemfile', 'Makefile'];
 const containers = ['', 'apps', 'packages', 'services', 'projects', 'libs'];
 
-const findProject = (root, candidate) => {
+export const findProject = (root, candidate) => {
   try {
     let dir = resolveSafePath(candidate, root);
     const stat = fs.statSync(dir);
@@ -23,7 +23,7 @@ const findProject = (root, candidate) => {
 
 // Route only explicit, unambiguous references. No recursive project discovery
 // is needed even if the workspace contains thousands of unrelated repositories.
-export const selectWorkspaceScope = ({ root, task = '', entryFile, diff, prefetch } = {}) => {
+export const selectWorkspaceScope = ({ root, task = '', entryFile, diff, prefetch, workingDirectory } = {}) => {
   root = path.resolve(root);
   if (diff || prefetch || process.env.DEVCTX_INDEX_DIR) return root;
   if (/\b(?:across|all projects|cross.project|todos los proyectos|entre proyectos)\b/i.test(task)) return root;
@@ -46,5 +46,12 @@ export const selectWorkspaceScope = ({ root, task = '', entryFile, diff, prefetc
     }
     if (candidates.size > 1) return root;
   }
-  return candidates.size === 1 ? [...candidates][0] : root;
+  if (candidates.size === 1) return [...candidates][0];
+  if (workingDirectory) {
+    const relative = path.relative(root, path.resolve(workingDirectory));
+    if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+      return findProject(root, relative) ?? root;
+    }
+  }
+  return root;
 };

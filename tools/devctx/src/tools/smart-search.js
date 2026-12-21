@@ -13,9 +13,10 @@ import { recordToolUsage } from '../usage-feedback.js';
 import { recordDecision, DECISION_REASONS, EXPECTED_BENEFITS } from '../decision-explainer.js';
 import { recordDevctxOperation } from '../missed-opportunities.js';
 import { IGNORED_DIRS, IGNORED_FILE_NAMES, IGNORED_FILE_PATTERNS } from '../config/ignored-paths.js';
-import { extractTechnicalAliases } from '../utils/query-extraction.js';
+import { conceptQueryTerms, isQueryStopWord, extractTechnicalAliases } from '../utils/query-extraction.js';
 import { findPackageEntrypoints } from '../utils/package-entrypoints.js';
 import { createProgressReporter } from '../streaming.js';
+import { findProject, selectWorkspaceScope } from '../workspace-scope.js';
 import { ensureIndexReady } from '../index-manager.js';
 import { semanticRankSymbols, semanticRankFiles, buildIndexCorpusIdf, embed, cosineSimilarity, tokenize, getEmbedder } from '../embeddings/index.js';
 import { ACTIVE_SESSION_SCOPE, withStateDbSnapshot } from '../storage/sqlite.js';
@@ -327,21 +328,24 @@ const searchWithRipgrep = async (root, query, mode = DEFAULT_SEARCH_MODE) => {
   if (regex.length > 0) return { matches: regex, searchMode: 'regex' };
 
   // Pass 3: term expansion — search each significant word independently and merge
-  const terms = extractTerms(query);
-  if (terms.length < 2) return { matches: [], searchMode: 'exact', zeroReason: 'no_matches' };
+  const terms = conceptQueryTerms(query);
+  if (!/\s/.test(query.trim()) || terms.length === 0) return { matches: [], searchMode: 'exact', zeroReason: 'no_matches' };
 
   const seen = new Set();
   const merged = [];
+  const termFiles = new Map();
+  let partial = false;
   for (const term of terms) {
     const hits = await runRg(root, term, ['--fixed-strings']);
-    if (!hits) continue;
+    if (!hits) { partial = true; continue; }
+    termFiles.set(term, new Set(hits.map(hit => hit.file)));
     for (const hit of hits) {
       const key = `${hit.file}:${hit.lineNumber}`;
       if (!seen.has(key)) { seen.add(key); merged.push({ ...hit, matchedTerm: term }); }
     }
   }
 
-  return { matches: merged, searchMode: 'terms', terms };
+  return { matches: merged, searchMode: 'terms', terms, termFiles, partial };
 };
 
 const MAX_FALLBACK_FILE_BYTES = 1024 * 1024;
@@ -448,6 +452,12 @@ const dedupeSemanticGroups = (groups, root = projectRoot) => {
   const kept = [];
   let dropped = 0;
   const droppedNoiseHints = [];
+  const projectCache = new Map();
+  const scopeFor = file => {
+    const directory = path.dirname(file);
+    if (!projectCache.has(directory)) projectCache.set(directory, findProject(root, directory) ?? root);
+    return projectCache.get(directory);
+  };
 
   for (const group of groups) {
     const candidateFingerprint = buildGroupSemanticFingerprint(group, root);
@@ -461,7 +471,7 @@ const dedupeSemanticGroups = (groups, root = projectRoot) => {
 
       const sameBase = path.basename(existing.group.file) === path.basename(group.file);
       const sameFirstLine = (existing.group.matches[0]?.content ?? '').trim() === (group.matches[0]?.content ?? '').trim();
-      if (candidateBarrel || sameBase || sameFirstLine) {
+      if ((candidateBarrel || sameBase || sameFirstLine) && scopeFor(group.file) === scopeFor(existing.group.file)) {
         duplicate = true;
         break;
       }
@@ -504,7 +514,20 @@ const scoreNoiseHints = (group, noiseHints, root = projectRoot) => {
   return penalty > 0 ? -penalty : 0;
 };
 
-const scoreGroup = (group, query, intent) => {
+// Inverse document frequency over the observed candidate corpus. Each
+// term contributes once per file; repeated lines cannot inflate relevance.
+const termEvidence = termFiles => {
+  if (!termFiles?.size) return new Map();
+  const population = new Set([...termFiles.values()].flatMap(files => [...files])).size;
+  const scores = new Map();
+  for (const files of termFiles.values()) {
+    const weight = Math.log(1 + population / Math.max(1, files.size));
+    for (const file of files) scores.set(file, (scores.get(file) ?? 0) + weight);
+  }
+  return new Map([...scores].map(([file, score]) => [file, Math.min(60, Math.round(12 * score))]));
+};
+
+const scoreGroup = (group, query, intent, termScores) => {
   const w = (intent && intentWeights[intent]) || defaultWeights;
   const normalizedQuery = query.toLowerCase();
   const lowerFilePath = group.file.toLowerCase();
@@ -514,7 +537,8 @@ const scoreGroup = (group, query, intent) => {
   const sampleText = group.matches.slice(0, 5).map((match) => match.content.toLowerCase()).join(' ');
   const pathSegments = lowerFilePath.split(/[\\/._-]+/).filter(Boolean);
   const breakdown = {
-    matchCountBoost: Math.min(24, Math.round(6 * Math.log2(1 + group.count))),
+    matchCountBoost: termScores ? 0 : Math.min(24, Math.round(6 * Math.log2(1 + group.count))),
+    termRelevance: termScores?.get(group.file) ?? 0,
     fileNameBoost: 0,
     pathSegmentBoost: 0,
     srcBoost: 0,
@@ -528,7 +552,7 @@ const scoreGroup = (group, query, intent) => {
     barrelPenalty: 0,
     depthPenalty: -Math.min(pathDepth, 12),
   };
-  let score = breakdown.matchCountBoost;
+  let score = breakdown.matchCountBoost + breakdown.termRelevance;
 
   if (fileName.includes(normalizedQuery)) {
     breakdown.fileNameBoost = 30;
@@ -605,6 +629,7 @@ const buildWhyRanked = ({ count, boostSource, scoreBreakdown }) => {
   const textReasons = [
     [scoreBreakdown.fileNameBoost, `filename match (+${scoreBreakdown.fileNameBoost})`],
     [scoreBreakdown.pathSegmentBoost, `path segment match (+${scoreBreakdown.pathSegmentBoost})`],
+    [scoreBreakdown.termRelevance, `distinct term relevance (+${scoreBreakdown.termRelevance})`],
     [scoreBreakdown.matchCountBoost, `${count} text match${count === 1 ? '' : 'es'} (+${scoreBreakdown.matchCountBoost})`],
     [scoreBreakdown.sourceBoost, `source-file boost (+${scoreBreakdown.sourceBoost})`],
     [scoreBreakdown.configBoost, `config-file boost (+${scoreBreakdown.configBoost})`],
@@ -630,7 +655,7 @@ const buildWhyRanked = ({ count, boostSource, scoreBreakdown }) => {
   return reasons.join(', ');
 };
 
-const groupMatches = (matches, query, intent, indexHits, graphHits, sessionSignals, noiseHints, root = projectRoot) => {
+const groupMatches = (matches, query, intent, indexHits, graphHits, sessionSignals, noiseHints, root = projectRoot, termScores) => {
   const groups = new Map();
 
   for (const match of matches) {
@@ -645,7 +670,7 @@ const groupMatches = (matches, query, intent, indexHits, graphHits, sessionSigna
 
   const sorted = [...groups.entries()]
     .map(([file, fileMatches]) => {
-      const { score: textScore, breakdown: textBreakdown } = scoreGroup({ file, count: fileMatches.length, matches: fileMatches }, query, intent);
+      const { score: textScore, breakdown: textBreakdown } = scoreGroup({ file, count: fileMatches.length, matches: fileMatches }, query, intent, termScores);
       const { score: sessionScore, breakdown: sessionBreakdown } = scoreSessionContext({ file, count: fileMatches.length, matches: fileMatches }, sessionSignals, root);
       let score = textScore;
       let boostSource = 'text';
@@ -1037,41 +1062,46 @@ const visibleIndex = async (index, indexRoot, root, kinds, verifySemantic = fals
   }
 };
 
-const plainQueryWords = query => /^[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+)+$/u.test(query.trim())
-  ? [...new Set(tokenize(query))].filter(word => word.length >= 2).slice(0, 12) : [];
-const coverage = (terms, text) => {
+const plainQueryWords = query => /^[\p{L}\p{N}]+(?:[\s,?!]+[\p{L}\p{N}]+)+[?!.,]*$/u.test(query.trim())
+  ? [...new Set(tokenize(query))].filter(word => word.length >= 2 && !isQueryStopWord(word)).slice(0, 12) : [];
+const matchedTerms = (terms, text) => {
   const words = new Set(tokenize(text));
-  return terms.filter(word => words.has(word)).length;
+  return terms.filter(word => words.has(word));
 };
+const coverage = (terms, text) => matchedTerms(terms, text).length;
 const indexWordCandidates = (index, terms, aliases = [], indexRoot) => {
   if (!index || terms.length < 2) return { hits: [], suggestions: [] };
   const hits = [];
   const suggestions = [];
   let staleEntries = 0;
   const suggestionTerms = [...new Set([...terms, ...aliases])];
-  for (const [rel, entry] of Object.entries(index.files)) {
-    const basename = path.basename(rel, path.extname(rel));
-    const nameCoverage = coverage(terms, basename);
-    let symbolCoverage = 0;
-    const symbols = entry.symbols ?? [];
+  const minimum = Math.max(2, Math.ceil(terms.length / 2));
+  const inspect = (rel, entry) => {
+    const name = matchedTerms(terms, path.basename(rel, path.extname(rel)));
+    const directory = matchedTerms(terms, path.dirname(rel));
+    let bestSymbol = [];
+    const symbols = entry?.symbols ?? [];
     const hasCandidate = symbols.some(symbol => coverage(suggestionTerms, symbol.name) >= 2);
     const fresh = !hasCandidate || currentIndexEntry(indexRoot, rel, entry);
     if (!fresh) staleEntries++;
     for (const symbol of fresh ? symbols : []) {
-      const count = coverage(terms, symbol.name);
-      symbolCoverage = Math.max(symbolCoverage, count);
+      const words = matchedTerms(terms, symbol.name);
+      if (words.length > bestSymbol.length) bestSymbol = words;
       const hintCoverage = coverage(suggestionTerms, symbol.name);
       if (hintCoverage >= 2) suggestions.push({ path: rel, symbol: symbol.name, matchedWords: hintCoverage });
     }
-    const matchedWords = Math.max(nameCoverage, symbolCoverage);
-    if (matchedWords !== terms.length) continue;
-    hits.push({ rel, matchedWords, nameCoverage, symbolCoverage });
-  }
-  for (const rel of index.nameOnlyPaths ?? []) {
-    const nameCoverage = coverage(terms, path.basename(rel, path.extname(rel)));
-    if (nameCoverage === terms.length) hits.push({ rel, matchedWords: nameCoverage, nameCoverage, symbolCoverage: 0, nameOnly: true });
-  }
-  hits.sort((a,b) => b.nameCoverage - a.nameCoverage || b.symbolCoverage - a.symbolCoverage || a.rel.localeCompare(b.rel));
+    const strong = name.length >= bestSymbol.length ? name : bestSymbol;
+    const matchedWords = new Set([...strong, ...directory]).size;
+    if (strong.length < 1 || matchedWords < minimum) return;
+    if (strong.length < 2 && directory.length < 2) return;
+    const boost = Math.round(70 * strong.length / terms.length + 12 * strong.length
+      + 20 * (matchedWords - strong.length) / terms.length + (name.length >= 2 ? 15 : 0));
+    hits.push({ rel, matchedWords, nameCoverage: name.length, symbolCoverage: bestSymbol.length,
+      strongCoverage: strong.length, boost, nameOnly: !entry });
+  };
+  for (const [rel, entry] of Object.entries(index.files)) inspect(rel, entry);
+  for (const rel of index.nameOnlyPaths ?? []) inspect(rel, null);
+  hits.sort((a,b) => b.boost - a.boost || a.rel.localeCompare(b.rel));
   suggestions.sort((a,b) => b.matchedWords - a.matchedWords || a.symbol.localeCompare(b.symbol) || a.path.localeCompare(b.path));
   return { hits: hits.slice(0, 200), suggestions: suggestions.slice(0, 5), truncated: hits.length > 200, staleEntries };
 };
@@ -1091,7 +1121,7 @@ const addRankedCandidate = (groups, absolute, source, boost, details, query, int
     whyRanked: details + '; no literal source match' });
 };
 
-export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, mode, semantic, semanticLimit, maxTokens, _indexRoot, _returnAllTopFiles = false, _testForceWalk = false, _testIgnoreSessionSignals = false, progress: enableProgress = false }) => {
+export const smartSearch = async ({ query, cwd, intent, maxFiles, kinds, mode, semantic, semanticLimit, maxTokens, _indexRoot, _returnAllTopFiles = false, _testForceWalk = false, _testIgnoreSessionSignals = false, progress: enableProgress = false }) => {
   const progress = enableProgress ? createProgressReporter('smart_search') : null;
   const startTime = Date.now();
   const resolvedMode = resolveSearchMode({ mode, semantic });
@@ -1101,7 +1131,10 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     progress.report({ phase: 'searching', query });
   }
   
-  const root = resolveSafePath(cwd, _indexRoot ?? projectRoot);
+  const indexRoot = _indexRoot ?? (cwd === undefined
+    ? selectWorkspaceScope({ root: projectRoot, task: query, workingDirectory: process.cwd() })
+    : projectRoot);
+  const root = resolveSafePath(cwd ?? '.', indexRoot);
   const rgResult = _testForceWalk ? null : await searchWithRipgrep(root, query, resolvedMode);
   const usedFallback = rgResult === null;
   const engine = usedFallback ? 'walk' : 'rg';
@@ -1131,7 +1164,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   } else {
     rawMatches = rgResult.matches;
     searchMode = rgResult.searchMode;
-    if (rgResult.terms) provenance = { expandedTerms: rgResult.terms };
+    if (rgResult.terms) provenance = { expandedTerms: rgResult.terms, ...(rgResult.partial ? { partial: true, warnings: ['Some expanded terms could not be searched.'] } : {}) };
   }
 
   rawMatches = rawMatches.filter((match) => !shouldIgnoreFile(match.file));
@@ -1145,7 +1178,6 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   });
   const validIntent = intent && VALID_INTENTS.has(intent) ? intent : undefined;
 
-  const indexRoot = _indexRoot ?? projectRoot;
   let indexHits = null;
   let graphHits = null;
   let indexFreshness = 'unavailable';
@@ -1185,7 +1217,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
     // index unavailable — continue without it
   }
 
-  let { groups, breakdown, droppedNoiseHints } = groupMatches(dedupedMatches, query, validIntent, indexHits, graphHits, sessionSignals, noiseHints, indexRoot);
+  let { groups, breakdown, droppedNoiseHints } = groupMatches(dedupedMatches, query, validIntent, indexHits, graphHits, sessionSignals, noiseHints, indexRoot, rgResult?.termFiles ? termEvidence(rgResult.termFiles) : undefined);
   const normalizedKinds = Array.isArray(kinds) ? kinds.filter((k) => typeof k === 'string' && k.trim()) : null;
   const warnings = [...(provenance?.warnings ?? [])];
   if (mode && semantic !== undefined && semantic !== (resolvedMode === 'semantic')) warnings.push('Explicit mode takes precedence over the legacy semantic parameter.');
@@ -1202,9 +1234,13 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
       if (wordCandidates.staleEntries) { indexFreshness = 'stale'; warnings.push('Stale symbol candidates excluded from ranking.'); }
       for (const hit of wordCandidates.hits) {
         const absolute = path.join(indexRoot, hit.rel);
-        const boost = 100 + 15 * hit.matchedWords + (hit.nameCoverage ? 15 : 0);
+        const boost = hit.boost;
         addRankedCandidate(groups, absolute, hit.nameOnly ? 'filenameWords' : 'identifierWords', boost,
-          `Filename or declared symbol covers ${hit.matchedWords}/${queryWords.length} query words`, query, validIntent);
+          `Filename, directory or declared symbol covers ${hit.matchedWords}/${queryWords.length} query words`, query, validIntent);
+      }
+      for (const hit of wordCandidates.hits) {
+        const group = groups.find(group => group.file === path.join(indexRoot, hit.rel));
+        if (group) group.scoreBreakdown.wordCoverage = hit.strongCoverage / queryWords.length;
       }
       if (wordCandidates.truncated) warnings.push('Indexed word candidates capped at 200 files.');
     }
@@ -1307,16 +1343,21 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   if (validBudget && countTokens(compressedText) > validBudget) {
     compressedText = truncateByTokens(compressedText, validBudget);
   }
-  let retrievalConfidence = 'high';
-  if (dedupedMatches.length === 0) retrievalConfidence = manifestCandidates.length || groups.length ? 'low' : 'none';
-  else if (searchMode === 'terms') retrievalConfidence = 'low';
-  else if (searchMode === 'regex') retrievalConfidence = 'medium';
-  else if (usedFallback) retrievalConfidence = provenance?.skippedItemsTotal > 0 ? 'low' : 'medium';
-  else if (provenance?.skippedItemsTotal > 0) retrievalConfidence = 'low';
+  const first = groups[0];
+  const second = groups[1];
+  const margin = first ? (first.score - (second?.score ?? 0)) / Math.max(1, Math.abs(first.score)) : 0;
+  const strongName = (first?.scoreBreakdown.wordCoverage ?? 0) >= 0.6;
+  const exactEvidence = searchMode === 'exact' && first?.count > 0;
+  const incomplete = provenance?.partial || indexFreshness === 'stale' || wordCandidates.truncated;
+  let retrievalConfidence = 'low';
+  if (!first && !manifestCandidates.length) retrievalConfidence = 'none';
+  else if (!incomplete && !usedFallback && margin >= 0.22 && (strongName || exactEvidence)) retrievalConfidence = 'high';
+  else if (!incomplete && (strongName || exactEvidence || (searchMode === 'terms' && margin >= 0.3))) retrievalConfidence = 'medium';
 
   let result = {
     query,
     mode: resolvedMode,
+    ...(indexRoot !== projectRoot ? { workspaceScope: path.relative(projectRoot, indexRoot).replace(/\\/g, '/') } : {}),
     indexFreshness,
     ...(validIntent ? { intent: validIntent } : {}),
     ...(normalizedKinds && normalizedKinds.length > 0 ? { kinds: normalizedKinds } : {}),
@@ -1348,7 +1389,7 @@ export const smartSearch = async ({ query, cwd = '.', intent, maxFiles, kinds, m
   };
 
   if (provenance?.fallbackReason) result.searchMode = provenance.fallbackReason;
-  if (retrievalConfidence !== 'high') result.retrievalConfidence = retrievalConfidence;
+  result.retrievalConfidence = retrievalConfidence;
 
   const budgetedResult = applyResponseBudget(result, validBudget);
   result = budgetedResult.response;

@@ -30,6 +30,8 @@ import {
 } from '../diff-analysis.js';
 import {
   inferIntent,
+  conceptQueryTerms,
+  isQueryStopWord,
   extractSymbolCandidates,
   extractSearchQueries,
   extractTechnicalAliases,
@@ -448,6 +450,7 @@ export const smartContext = async ({
   maxTokens = 12000,
   tokenBudget,
   entryFile,
+  cwd,
   diff,
   detail = 'balanced',
   include,
@@ -497,7 +500,9 @@ export const smartContext = async ({
   }
   
   const resolvedIntent = (intent && VALID_INTENTS.has(intent)) ? intent : inferIntent(task);
-  const root = selectWorkspaceScope({ root: projectRoot, task, entryFile, diff, prefetch });
+  const root = cwd !== undefined
+    ? resolveSafePath(cwd, projectRoot)
+    : selectWorkspaceScope({ root: projectRoot, task, entryFile, diff, prefetch, workingDirectory: process.cwd() });
   const scope = path.relative(projectRoot, root).replace(/\\/g, '/');
   const displayPath = rel => scope ? `${scope}/${rel}` : rel;
   const detailMode = VALID_DETAIL_MODES.has(detail) ? detail : 'balanced';
@@ -576,9 +581,13 @@ export const smartContext = async ({
     const queries = extractSearchQueries(task);
     const expandedQueries = extractExpandedQueries(task);
     const fallbackKeywords = extractKeywordQueries(task, { allowIntentKeywords: true });
+    const conceptTerms = conceptQueryTerms(task);
+    const conceptQuery = conceptTerms.length >= 2 && conceptTerms.length <= 8 && !literalPatterns.length
+      ? conceptTerms.join(' ') : null;
     const queryCandidates = uniqueList([
       ...literalPatterns,
       ...expandedQueries,
+      conceptQuery,
       ...queries,
       ...extractTechnicalAliases(task),
       ...fallbackKeywords,
@@ -658,6 +667,17 @@ export const smartContext = async ({
     primarySeeds = [...seedMap.values()]
       .sort((a, b) => a.queryIdx - b.queryIdx || a.rankIdx - b.rankIdx || a.rel.localeCompare(b.rel))
       .map(({ queryIdx: _queryIdx, rankIdx: _rankIdx, ...seed }) => seed);
+    // A coherent, clearly leading filename/symbol is a better seed than
+    // unrelated files containing individual common words. Graph expansion
+    // supplies its actual dependencies, consumers and tests afterwards.
+    const conceptResult = conceptQuery ? searchResults[queryCandidates.indexOf(conceptQuery)] : null;
+    const anchor = conceptResult?.topFiles?.[0];
+    if (!entryFile && !literalPatterns.length && !extractSymbolCandidates(task).some(symbol => !isQueryStopWord(symbol))
+        && conceptResult?.retrievalConfidence === 'high'
+        && (anchor?.scoreBreakdown?.wordCoverage ?? 0) >= 0.6
+        && !/\b(?:compare|versus|vs|between|across|comparar|entre)\b/i.test(task)) {
+      primarySeeds = primarySeeds.filter(seed => seed.absPath === anchor.file);
+    }
     searchIndexFreshness = mergeIndexFreshness(searchResults.map((result) => result.indexFreshness));
   }
 

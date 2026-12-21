@@ -26,7 +26,8 @@ const walkSourceFiles = (root) => {
 };
 
 const parseProject = (root) => {
-  const configPath = ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json');
+  const configPath = ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json')
+    ?? ts.findConfigFile(root, ts.sys.fileExists, 'jsconfig.json');
   if (!configPath) {
     return {
       fileNames: walkSourceFiles(root),
@@ -43,7 +44,8 @@ const parseProject = (root) => {
 
   const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
   if (configFile.error) throw new Error(ts.flattenDiagnosticMessageText(configFile.error.messageText, '\n'));
-  const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, path.dirname(configPath), undefined, configPath);
+  const defaults = path.basename(configPath) === 'jsconfig.json' ? { ...(configFile.config.compilerOptions?.allowJs === undefined ? { allowJs: true } : {}), noEmit: true } : {};
+  const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, path.dirname(configPath), defaults, configPath);
   return { fileNames: parsed.fileNames, options: parsed.options, configPath };
 };
 
@@ -276,6 +278,15 @@ export const createTypeScriptProvider = ({ root = process.cwd() } = {}) => {
     async implementations(location) {
       return locationsFor(location, (fileName, offset) =>
         languageService.getImplementationAtPosition(fileName, offset) ?? []);
+    },
+    diagnosticCoverage(location) {
+      const fileName = location?.filePath && path.resolve(projectRoot, location.filePath);
+      const source = fileName && languageService.getProgram()?.getSourceFile(fileName);
+      if (!source) return { syntax: 'unavailable', types: 'unavailable', reason: 'File is not included in the TypeScript/JavaScript project.' };
+      const isJs = /\.[cm]?jsx?$/i.test(fileName);
+      const types = source.checkJsDirective?.enabled !== false && (!isJs || (source.checkJsDirective?.enabled ?? options.checkJs) === true);
+      return { syntax: 'checked', types: types ? 'checked' : 'disabled',
+        ...(!types ? { reason: source.checkJsDirective?.enabled === false ? '@ts-nocheck disables type checking.' : 'JavaScript type checking is disabled. Enable checkJs in jsconfig.json/tsconfig.json or use @ts-check.' } : {}) };
     },
     async diagnostics(location) {
       const filePath = location?.filePath;

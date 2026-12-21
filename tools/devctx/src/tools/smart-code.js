@@ -306,8 +306,14 @@ export const smartCode = async ({
 
     let rawResults = [];
     let definition = null;
+    let diagnosticCoverage;
 
     if (action === 'diagnostics') {
+      diagnosticCoverage = provider.diagnosticCoverage?.(location)
+        ?? (provider.provider === 'fallback' ? { syntax: 'unavailable', types: 'unavailable', reason: 'Semantic diagnostics are unavailable with the fallback provider.' } : null);
+      if (diagnosticCoverage?.syntax === 'unavailable') {
+        return { success: false, action, provider: provider.provider, diagnosticCoverage, error: diagnosticCoverage.reason };
+      }
       rawResults = await provider.diagnostics(location);
     } else if (PROVIDER_ACTIONS.has(action)) {
       rawResults = await provider[action](location);
@@ -345,6 +351,8 @@ export const smartCode = async ({
       resolution: resolved.resolution,
       queryLocation: location,
       definition,
+      ...(diagnosticCoverage ? { diagnosticCoverage,
+        ...(diagnosticCoverage.types !== 'checked' ? { warnings: [diagnosticCoverage.reason] } : {}) } : {}),
       ...limited,
     };
   } finally {

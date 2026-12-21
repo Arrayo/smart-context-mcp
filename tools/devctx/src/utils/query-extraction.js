@@ -26,6 +26,14 @@ const STOP_WORDS = new Set([
   'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'del', 'para', 'por', 'que', 'como', 'con', 'sin', 'este', 'esta', 'estos', 'estas', 'donde', 'cuando', 'cual', 'sobre', 'de', 'al', 'y', 'dentro', 'sus', 'su', 'en', 'quiero', 'necesito', 'dime', 'busca', 'buscar', 'muestra', 'revisa', 'revisar',
 ]);
 
+// Natural-language queries only: never strip words from literal needles.
+export const isQueryStopWord = word => STOP_WORDS.has(normalizeWords(word));
+export const conceptQueryTerms = query => [...new Set(
+  (String(query).match(/[\p{L}\p{N}_]+/gu) ?? [])
+    .filter(word => word.length >= 2 && !isQueryStopWord(word))
+    .map(word => word.toLowerCase())
+)].slice(0, 12);
+
 const LOW_SIGNAL_QUERY_WORDS = new Set([
   'find', 'show', 'list', 'get', 'search', 'locate', 'lookup', 'look', 'check',
   'inspect', 'review', 'analyze', 'analyse', 'understand', 'explore', 'read',
