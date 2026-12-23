@@ -1,5 +1,16 @@
 # smart-context-mcp
 
+## Release 2.7.0 — verified development workflows
+
+- **Verification:** `smart_test(action="plan")` detects the nearest application and its available runner/check scripts without executing anything. `run` supports project-scoped cwd and explicit file targets; it separates process completion from observed test success, reports test counts, and treats empty/unknown-count suites as incomplete. `verification` retrieves the latest observed run and detects Git snapshot changes. Ignored files, dependencies, environment and external services are not part of this snapshot.
+- **Playbooks:** stop on failed test/review/shell outcomes, not just tool errors. Preflight plans by default; `args.runTests=true` explicitly requests an actual suite, optionally with `args.cwd`. A planning-only preflight is not verification. Project scripts run local code; approve only trusted commands.
+- **Safe editing:** `smart_edit` validates the whole batch before writing, previews the changed region, and accepts `expectedHashes` (SHA-256 per file) and `expectedMatches`. Semantic rename rejects ambiguous targets; provide filePath and, when needed, exact 0-based line/character. Supply preview hashes for safe reapplication. Writes are atomic per file, with guarded best-effort batch rollback, not a filesystem-wide transaction. A concurrent edit may still require manual reconciliation.
+- **Architecture/context:** index version 9 resolves local TypeScript/JavaScript module aliases from project configuration and recognizes JS module test extensions. Curated context can include relevant project rules (untrusted repository data), application scripts, tests and literal HTTP method/path matches. Contract matches are heuristic, not runtime routing or schema proof.
+- **Debugging:** failed test runs include a bounded, project-local stack-frame and assertion bundle with prior relevant knowledge. It does not infer a root cause or promise that a proposed fix works.
+- **Persistent knowledge:** SQLite schema 12 migrates in place. At an ordinary checkpoint, a reusable worked lesson may include `testEvidenceId` from a passing `smart_test` verification on the same Git snapshot. The association is agent-reported, not causal proof. Historical lessons and negative outcomes remain available indefinitely; previous evidence is not current verification.
+- **Incremental delivery:** opt in with `smart_context(delta=true)`, then pass the returned `contextDelta.id` as `contextId` for the same task while the client retains earlier content. Only unchanged delivered items are omitted. Expired, unknown or mismatched IDs return full context; omit the ID after context loss. Receipts are bounded in process memory, not persisted project knowledge.
+- **Additional runner adapters:** installed Pytest, Go, Maven, Gradle and .NET commands can be invoked explicitly; the MCP does not install runners; invoked tools may fetch dependencies according to project configuration. Individual file filters are supported only where the adapter can honor them; unknown test counts remain incomplete. Semantic navigation is still JS/TS-based.
+
 ## Release 2.6.0 — evidence-aware project memory
 
 - Durable project knowledge never expires solely because of age. Schema 11 migrates surviving knowledge in place; old reports without explicit evidence of outcome are marked `unverified`. Previously deleted text cannot be recovered.
@@ -126,7 +137,7 @@ Restart your AI client. Done.
 # Check installed version
 npm list -g smart-context-mcp
 
-# Should show: smart-context-mcp@2.6.0 (or later)
+# Should show: smart-context-mcp@2.7.0 (or later)
 
 # Update to latest version
 npm update -g smart-context-mcp

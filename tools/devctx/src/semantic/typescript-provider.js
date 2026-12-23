@@ -25,9 +25,14 @@ const walkSourceFiles = (root) => {
   return files;
 };
 
-const parseProject = (root) => {
-  const configPath = ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json')
-    ?? ts.findConfigFile(root, ts.sys.fileExists, 'jsconfig.json');
+const parseProject = (root, filePath) => {
+  let directory = filePath ? path.dirname(path.resolve(root, filePath)) : root;
+  let configPath;
+  while (directory === root || directory.startsWith(root + path.sep)) {
+    configPath = ['tsconfig.json', 'jsconfig.json'].map(name => path.join(directory, name)).find(ts.sys.fileExists);
+    if (configPath || directory === root) break;
+    directory = path.dirname(directory);
+  }
   if (!configPath) {
     return {
       fileNames: walkSourceFiles(root),
@@ -92,8 +97,10 @@ const resolveLocation = ({ root, languageService, location }) => {
   const program = languageService.getProgram();
   const sourceFile = program?.getSourceFile(fileName);
   if (!sourceFile) return null;
-  const offset = ts.getPositionOfLineAndCharacter(sourceFile, location.line, location.character);
-  return { fileName, sourceFile, offset };
+  try {
+    const offset = ts.getPositionOfLineAndCharacter(sourceFile, location.line, location.character);
+    return { fileName, sourceFile, offset };
+  } catch { return null; }
 };
 
 const hasExportModifier = (node) =>
@@ -178,9 +185,9 @@ const normalizeDiagnostic = (root, languageService, diagnostic, category) => {
   });
 };
 
-export const createTypeScriptProvider = ({ root = process.cwd() } = {}) => {
+export const createTypeScriptProvider = ({ root = process.cwd(), filePath } = {}) => {
   const projectRoot = path.resolve(root);
-  const project = parseProject(projectRoot);
+  const project = parseProject(projectRoot, filePath);
   const versions = new Map(project.fileNames.map((fileName) => [path.resolve(fileName), '0']));
   const options = { ...project.options, configFilePath: project.configPath };
   const host = createHost({ files: project.fileNames, options, versions });
@@ -196,39 +203,45 @@ export const createTypeScriptProvider = ({ root = process.cwd() } = {}) => {
     }).filter(Boolean);
   };
 
-  const resolveSymbol = ({ symbol, filePath } = {}) => {
-    if (typeof symbol !== 'string' || !symbol.trim()) return null;
-    const symbolName = symbol.trim();
+  const resolveSymbolCandidates = ({ symbol, filePath } = {}) => {
+    if (typeof symbol !== 'string' || !symbol.trim()) return [];
     const program = languageService.getProgram();
-    if (!program) return null;
-
-    const preferred = filePath
-      ? [path.resolve(projectRoot, filePath)]
-      : [];
-    const candidates = [...new Set([
-      ...preferred,
-      ...project.fileNames.map((fileName) => path.resolve(fileName)),
-    ])];
-
-    let best = null;
-    for (const absolutePath of candidates) {
+    if (!program) return [];
+    const checker = program.getTypeChecker();
+    const paths = filePath ? [path.resolve(projectRoot, filePath)] : project.fileNames.map(name => path.resolve(name));
+    const distinct = new Map();
+    for (const absolutePath of new Set(paths)) {
       const sourceFile = program.getSourceFile(absolutePath);
       if (!sourceFile) continue;
-      const matches = findSymbolMatchesInSourceFile(sourceFile, symbolName);
-      if (matches.length === 0) continue;
-      const top = matches[0];
-      const candidate = {
-        ...toInputLocation(projectRoot, sourceFile, top.offset),
-        score: top.score + (preferred.includes(absolutePath) ? 100 : 0),
-        symbol: symbolName,
-      };
-      if (!best || candidate.score > best.score) best = candidate;
-      if (preferred.includes(absolutePath) && top.score >= 10) break;
+      for (const match of findSymbolMatchesInSourceFile(sourceFile, symbol.trim())) {
+        let identity = checker.getSymbolAtLocation(match.node);
+        if (identity && identity.flags & ts.SymbolFlags.Alias) {
+          identity = checker.getAliasedSymbol(identity) ?? identity;
+        }
+        // Repeated references to one declaration are not multiple candidates.
+        const key = identity ?? absolutePath + ':' + match.offset;
+        const prior = distinct.get(key);
+        if (!prior || match.score > prior.score) distinct.set(key, {
+          ...toInputLocation(projectRoot, sourceFile, match.offset), score: match.score, symbol: symbol.trim(),
+        });
+      }
     }
+    const candidates = [...distinct.values()].sort((a,b) => b.score-a.score || a.filePath.localeCompare(b.filePath) || a.line-b.line || a.character-b.character);
+    // If declarations exist, ignore unresolved/conflicting textual references.
+    const declarations = candidates.filter(c => c.score >= 10);
+    return (declarations.length ? declarations : candidates).slice(0, 20).map(({score: _score,...location}) => location);
+  };
 
-    if (!best) return null;
-    const { score: _score, ...location } = best;
-    return location;
+  const resolveSymbol = (request) => {
+    const candidates = resolveSymbolCandidates(request);
+    return candidates.length === 1 ? candidates[0] : null;
+  };
+
+  const symbolAtPosition = (location, symbol) => {
+    const resolved = resolveLocation({root: projectRoot, languageService, location});
+    if (!resolved) return false;
+    const token = ts.getTokenAtPosition(resolved.sourceFile, resolved.offset);
+    return ts.isIdentifier(token) && token.text === symbol;
   };
 
   const toEditLocation = (item) => {
@@ -249,6 +262,8 @@ export const createTypeScriptProvider = ({ root = process.cwd() } = {}) => {
     root: projectRoot,
     files: project.fileNames,
     resolveSymbol,
+    resolveSymbolCandidates,
+    symbolAtPosition,
     touchFiles(filePaths = []) {
       for (const filePath of filePaths) {
         const absolute = path.resolve(projectRoot, filePath);

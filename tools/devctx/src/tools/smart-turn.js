@@ -1,3 +1,4 @@
+import { latestVerification } from '../utils/test-evidence.js';
 import { buildIndexIncremental, persistIndex } from '../index.js';
 import { findGitRoot } from '../utils/git.js';
 import fs from 'node:fs';
@@ -872,6 +873,7 @@ const endTurn = async ({
     phase: 'end',
     sessionId: checkpoint.sessionId ?? sessionId ?? null,
     checkpoint: compactCheckpoint,
+    ...(['milestone','task_complete','session_end','handoff'].includes(event) ? {verification:await latestVerification(projectRoot)} : {}),
     ...(workflow ? { workflow } : {}),
     ...(metrics ? { metrics: summarizeMetrics(metrics) } : {}),
     ...(isStorageUnhealthy(checkpoint.storageHealth ?? metrics?.storageHealth) ? { storageHealth: checkpoint.storageHealth ?? metrics?.storageHealth } : {}),

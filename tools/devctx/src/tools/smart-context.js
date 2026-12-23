@@ -1,3 +1,4 @@
+import { prepareContextDelta, taskPacket } from '../utils/context-delivery.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { execFile as execFileCallback } from 'node:child_process';
@@ -406,7 +407,7 @@ const fitContextResponse = (result, limit) => {
     // comparison baseline. Recalculate below in the main tool.
   };
   const fits = () => { updateStats(); return responseTokens(out) <= limit; };
-  for (const key of ['hints', 'priorKnowledge', 'graph', 'graphCoverage', 'semantic', 'retrievalFallback']) {
+  for (const key of ['taskPacket', 'hints', 'priorKnowledge', 'graph', 'graphCoverage', 'semantic', 'retrievalFallback']) {
     delete out[key];
     if (fits()) return out;
   }
@@ -458,6 +459,8 @@ export const smartContext = async ({
   paths,
   pathMaxHops,
   pathDirected,
+  delta = false,
+  contextId,
   progress: enableProgress = false,
 }) => {
   const progress = enableProgress ? createProgressReporter('smart_context') : null;
@@ -466,6 +469,7 @@ export const smartContext = async ({
   const budgetWindow = resolveTokenBudgetWindow({ tokenBudget: normalizedTokenBudget, maxTokens });
   const effectiveMaxTokens = budgetWindow.effectiveMaxTokens ?? 12000;
 
+  if ((delta || contextId) && paths) return {success:false,error:'Context delta is supported for task retrieval only.'};
   if (cwd !== undefined && (paths || diff || prefetch) && resolveSafePath(cwd, projectRoot) !== projectRoot) {
     return { success: false, error: 'Nested cwd is supported for task retrieval only; paths, diff and prefetch use the workspace root.' };
   }
@@ -1116,11 +1120,22 @@ export const smartContext = async ({
     result.diffSummary = diffSummary;
   }
 
+  if (effectiveMaxTokens>=2000 && includeSet.has('content') && ['implementation','debug','tests','refactor'].includes(resolvedIntent) && context.length) {
+    try { result.taskPacket=taskPacket({root:projectRoot,scope,index,context,graph:graphSummary}); } catch { /* supplementary hints must not block context */ }
+  }
   let final = fitContextResponse(result, effectiveMaxTokens);
+  const delivery=(delta || contextId) && final.success!==false ? prepareContextDelta({result:final, root:projectRoot,
+    requestKey:JSON.stringify([task,scope,resolvedIntent,detailMode,include??null,entryFile??null,diff??null]),
+    contextId}) : null;
+  if (delivery) {
+    final=fitContextResponse(delivery.result,effectiveMaxTokens);
+    if(final.stats){final.stats.filesIncluded=new Set(final.context.map(item=>item.file)).size;final.stats.totalTokens=responseTokens(final.context);}
+  }
   const returnedFiles = [...new Set((final.context ?? []).map(item => item.file))];
   const baseline = returnedFiles.slice(0, 5).reduce((sum, file) => sum + (baselineByFile.get(file) ?? 0), 0);
   if (final.stats) final.stats.estimatedBaselineTokens = baseline;
   final = settleResponseBudget(final, { tokenBudget, maxTokens, compact: fitContextResponse, empty: { context: [] } });
+  delivery?.remember(final);
   const compressed = responseTokens(final);
   const saved = Math.max(0, baseline - compressed);
   await persistMetrics({

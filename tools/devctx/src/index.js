@@ -2,12 +2,14 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import ts from 'typescript';
+import { createConfiguredImportResolver } from './utils/import-resolution.js';
+import { extractHttpContracts } from './utils/http-contracts.js';
 import { isBinaryBuffer, resolveSafePath } from './utils/fs.js';
 import { randomUUID } from 'node:crypto';
 import { IGNORED_DIRS, IGNORED_FILE_NAMES, IGNORED_FILE_PATTERNS } from './config/ignored-paths.js';
 import { getParser } from './parsers/registry.js';
 
-const INDEX_VERSION = 8;
+const INDEX_VERSION = 9;
 const MAX_INDEX_FILE_BYTES = 512 * 1024;
 const ignoredFiles = new Set(IGNORED_FILE_NAMES);
 
@@ -62,7 +64,7 @@ const resolveIndexPath = (root) => {
 };
 
 const indexableExtensions = new Set([
-  '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
+  '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts',
   '.py', '.go', '.rs', '.java',
   '.cs', '.kt', '.php', '.swift',
   '.md', '.markdown',
@@ -83,6 +85,8 @@ const scriptKindByExtension = {
   '.tsx': ts.ScriptKind.TSX,
   '.mjs': ts.ScriptKind.JS,
   '.cjs': ts.ScriptKind.JS,
+  '.mts': ts.ScriptKind.TS,
+  '.cts': ts.ScriptKind.TS,
 };
 
 // ---------------------------------------------------------------------------
@@ -765,7 +769,7 @@ const extractFileInfo = (fullPath, content) => {
 
   let info;
 
-  if (['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs'].includes(ext)) {
+  if (['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts'].includes(ext)) {
     try {
       const sourceFile = parseJsSource(fullPath, content);
       info = {
@@ -796,7 +800,7 @@ const extractFileInfo = (fullPath, content) => {
 // Test file detection
 // ---------------------------------------------------------------------------
 
-const TEST_FILE_RE = /(?:\.(?:test|spec)\.[jt]sx?$|__tests__|_test\.go$|test_\w+\.py$|Tests?\.(?:cs|kt|swift)$|_test\.(?:cs|kt)$|Test\.php$)/;
+const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|__tests__|_test\.go$|(?:test_\w+|\w+_test)\.py$|Tests?\.(?:cs|kt|swift)$|_test\.(?:cs|kt)$|Test\.php$)/;
 export const isTestFile = (relPath) => TEST_FILE_RE.test(relPath);
 
 // ---------------------------------------------------------------------------
@@ -811,7 +815,7 @@ const resolveLocalImport = (specifier, fileDir, root, knownRelPaths) => {
 
   if (knownRelPaths.has(rel)) return rel;
 
-  for (const ext of ['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs']) {
+  for (const ext of ['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs', '.mts', '.cts']) {
     const c = rel + ext;
     if (knownRelPaths.has(c)) return c;
   }
@@ -824,7 +828,7 @@ const resolveLocalImport = (specifier, fileDir, root, knownRelPaths) => {
   return null;
 };
 
-const SOURCE_EXTENSIONS = ['.js', '.ts', '.tsx', '.jsx', '.py', '.go', '.rs', '.java', '.cs', '.kt', '.php', '.swift'];
+const SOURCE_EXTENSIONS = ['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.py', '.go', '.rs', '.java', '.cs', '.kt', '.php', '.swift'];
 
 const TEST_STRIP_RE = /\.(?:test|spec)\.[^.]+$|Tests?\.(cs|kt|swift)$|_test\.(cs|kt)$|Test\.php$/;
 
@@ -883,10 +887,12 @@ const readIndexEntry = (fullPath, stat = fs.lstatSync(fullPath)) => {
   if (!stat.isFile() || stat.size > MAX_INDEX_FILE_BYTES) return null;
   const buffer = fs.readFileSync(fullPath);
   if (isBinaryBuffer(buffer)) return null;
-  const { symbols, imports, exports } = extractFileInfo(fullPath, buffer.toString('utf8'));
-  if (!symbols.length && !imports.length) return null;
+  const text=buffer.toString('utf8');
+  const { symbols, imports, exports } = extractFileInfo(fullPath, text);
+  const contracts=/\.[cm]?[jt]sx?$/i.test(fullPath)?extractHttpContracts(text):[];
+  if (!symbols.length && !imports.length && !contracts.length) return null;
   return { mtime: Math.floor(stat.mtimeMs), size: stat.size,
-    ctime: stat.ctimeMs, symbols, imports, exports };
+    ctime: stat.ctimeMs, symbols, imports, exports, ...(contracts.length?{contracts}: {}) };
 };
 
 // Rebuild derived structures once per batch. Keeping import specifiers lets
@@ -895,6 +901,8 @@ export const refreshIndexDerived = (index, root) => {
   const invertedIndex = Object.create(null);
   const known = new Set(Object.keys(index.files));
   const edges = [];
+  const configured=createConfiguredImportResolver(root,known);
+  let importsSeen=0, importsResolved=0;
   for (const [relPath, entry] of Object.entries(index.files)) {
     for (const sym of entry.symbols ?? []) {
       const key = sym.name.toLowerCase();
@@ -905,10 +913,13 @@ export const refreshIndexDerived = (index, root) => {
     const fileDir = path.resolve(root, path.dirname(relPath));
     const targets = new Set();
     for (const spec of entry.imports ?? []) {
-      const target = resolveLocalImport(spec, fileDir, root, known);
+      importsSeen++;
+      const relative=resolveLocalImport(spec,fileDir,root,known);
+      const target = relative ?? configured.resolve(spec,relPath);
+      if (target) importsResolved++;
       if (!target || targets.has(target)) continue;
       targets.add(target);
-      edges.push({ from: relPath, to: target, kind: 'import' });
+      edges.push({ from: relPath, to: target, kind: 'import', ...(!relative?{basis:'configured_module_resolution'}:{}) });
       if (test) edges.push({ from: relPath, to: target, kind: 'testOf' });
     }
     if (test && targets.size === 0) {
@@ -917,7 +928,7 @@ export const refreshIndexDerived = (index, root) => {
     }
   }
   index.invertedIndex = invertedIndex;
-  index.graph = { edges };
+  index.graph = { edges, coverage:{importsSeen,importsResolved,unresolvedOrExternal:importsSeen-importsResolved}, configs:Object.fromEntries(configured.configs) };
   return index;
 };
 
@@ -1103,7 +1114,7 @@ export const buildIndexIncremental = (root, progress = null) => {
       removed++;
     }
   }
-  if (reindexed || removed) refreshIndexDerived(existing, root);
+  refreshIndexDerived(existing, root);
   existing.generatedAt = new Date().toISOString();
   return { index: existing, stats: { total: Object.keys(existing.files).length, reindexed, removed, unchanged, fullRebuild: false } };
 };

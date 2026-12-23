@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { resolveSafePath } from '../utils/fs.js';
+import { readEditTarget, applyStagedEdits } from '../utils/staged-edits.js';
 
 const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const RESERVED_WORDS = new Set([
@@ -164,11 +165,19 @@ export const planRename = async ({
       continue;
     }
 
-    const originalContent = fs.readFileSync(absolute, 'utf8');
+    let originalContent, hash;
+    try { ({content: originalContent, hash} = readEditTarget(filePath, root)); }
+    catch (error) { conflicts.push({type:'unsafe-target',severity:'error',file:filePath,message:error.message}); continue; }
+    if (edits.some(edit => edit.offset < 0 || edit.length <= 0 || edit.offset + edit.length > originalContent.length ||
+        (symbol && originalContent.slice(edit.offset,edit.offset+edit.length) !== symbol))) {
+      conflicts.push({type:'stale-location',severity:'error',file:filePath,message:'Rename target no longer matches expected source text.'});
+      continue;
+    }
     const updatedContent = applyEditsToContent(originalContent, edits, validation.newName);
 
     files.push({
       file: filePath,
+      hash,
       absPath: absolute,
       edits: edits.length,
       hunks: buildHunks(originalContent, updatedContent, edits),
@@ -193,13 +202,9 @@ export const planRename = async ({
 };
 
 export const applyRename = async ({ provider, files, root }) => {
-  const written = [];
-
-  for (const file of files) {
-    const absolute = resolveSafePath(file.file, root);
-    fs.writeFileSync(absolute, file.updatedContent, 'utf8');
-    written.push(file.file);
-  }
+  const result = applyStagedEdits(files, root);
+  const { written } = result;
+  if (!result.success) return { ...result, diagnostics: [] };
 
   if (typeof provider.touchFiles === 'function') {
     provider.touchFiles(written);
@@ -213,5 +218,5 @@ export const applyRename = async ({ provider, files, root }) => {
     }
   }
 
-  return { written, diagnostics };
+  return { ...result, diagnostics };
 };

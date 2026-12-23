@@ -172,7 +172,7 @@ describe('go parser :: extended coverage', () => {
   });
 });
 
-describe('index version :: bumped to 8 for incremental import graph', () => {
+describe('index version :: bumped to 9 for configured import graph', () => {
   let tmp;
   let savedRoot;
 
@@ -190,8 +190,8 @@ describe('index version :: bumped to 8 for incremental import graph', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('persists index.version = 8', () => {
+  it('persists index.version = 9', () => {
     const idx = loadIndex(tmp);
-    assert.equal(idx.version, 8);
+    assert.equal(idx.version, 9);
   });
 });

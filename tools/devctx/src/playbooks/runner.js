@@ -68,6 +68,7 @@ export const interpolate = (value, scope) => {
 const evaluateWhen = (whenExpr, scope) => {
   if (!whenExpr) return true;
   const expanded = interpolate(whenExpr, scope);
+  if (typeof expanded === 'string' && /\{\{[^}]+\}\}/.test(expanded)) return false;
   if (typeof expanded === 'boolean') return expanded;
   if (expanded === null || expanded === undefined) return false;
   if (typeof expanded === 'string') {
@@ -136,24 +137,33 @@ export const runPlaybook = async (playbook, args = {}, { dryRun = false, toolReg
     }
 
     try {
+      if (/\{\{\s*[a-zA-Z_][a-zA-Z0-9_.]*\s*\}\}/.test(JSON.stringify(resolvedArgs))) throw new Error('Unresolved playbook argument');
       const result = await tool(resolvedArgs);
-      const ok = result?.success !== false;
+      const executionOk = !!result && result.success !== false;
+      const testRun=rawStep.tool==='smart_test' && resolvedArgs?.action==='run';
+      const shellRun=rawStep.tool==='smart_shell';
+      const review=rawStep.tool==='smart_review';
+      const ok=executionOk && (!testRun || result.passed===true) &&
+        (!shellRun || (result.exitCode===0&&!result.blocked&&!result.timedOut&&!result.executionError)) &&
+        (!review || (result.complete!==false && !(result.summary?.issuesBySeverity?.high>0)));
+
       steps.push({
         index: i,
         tool: rawStep.tool,
         label: rawStep.label,
         args: resolvedArgs,
         ok,
+        executionOk,
         skipped: false,
         result,
         elapsedMs: Date.now() - stepStart,
       });
+      scope[`step${i}`] = result;
+      if (rawStep.label) scope[rawStep.label] = result;
       if (!ok) {
         failed = true;
         if (playbook.stopOnFail) break;
       }
-      scope[`step${i}`] = result;
-      if (rawStep.label) scope[rawStep.label] = result;
     } catch (err) {
       steps.push({
         index: i,
@@ -170,8 +180,15 @@ export const runPlaybook = async (playbook, args = {}, { dryRun = false, toolReg
     }
   }
 
+  const testRuns=steps.filter(step=>step.tool==='smart_test'&&step.args?.action==='run'&&!step.skipped&&!step.dryRun);
+  const reviewSteps=steps.filter(step=>step.tool==='smart_review'&&!step.skipped&&!step.dryRun);
+  const verificationStatus=dryRun?'not_run':failed?'failed':
+    testRuns.length && testRuns.every(step=>step.result?.passed===true) ? 'tests_passed' : 'not_run';
   return {
     name: playbook.name,
+    verificationStatus,
+    verification:{testsExecuted:testRuns.length,reviewedFiles:reviewSteps.reduce((sum,step)=>sum+(step.result?.summary?.filesAnalyzed??0),0),
+      message:verificationStatus==='not_run'?'Workflow did not verify tests; affected analysis is only a plan.':'Only observed steps are verified; not a full release verdict.'},
     description: playbook.description,
     success: !failed,
     steps,

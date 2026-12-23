@@ -18,7 +18,7 @@ const IGNORED_DIRS_SET = new Set(IGNORED_DIRS);
 const IGNORED_FILE_SET = new Set(IGNORED_FILE_NAMES);
 
 const ALLOWED_EXT = new Set([
-  '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx',
+  '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
   '.py', '.go', '.rs', '.java', '.cs', '.kt', '.kts', '.php', '.swift',
   '.md', '.markdown',
 ]);
@@ -34,6 +34,7 @@ export const isIgnoredPath = (relPath) => {
   for (const re of IGNORED_FILE_PATTERNS) {
     if (re.test(base)) return true;
   }
+  if (/^(?:tsconfig|jsconfig)(?:\..+)?\.json$/.test(base)) return false;
   const ext = path.extname(base).toLowerCase();
   if (!ALLOWED_EXT.has(ext)) return true;
   return false;
@@ -55,6 +56,7 @@ export const applyChanges = ({ index, root, changes }) => {
   let touched = 0;
   let removed = 0;
   for (const relPath of changes) {
+    if (/^(?:tsconfig|jsconfig)(?:\..+)?\.json$/.test(path.basename(relPath))) { touched++; continue; }
     const kind = classifyChange(root, relPath);
     if (kind === 'removed') {
       removeFileFromIndex(index, relPath, { deferDerived: true });

@@ -21,24 +21,19 @@ const confidenceFor = (providerName, resultCount) => {
   return 'low';
 };
 
-const resolveRequestLocation = (provider, { location, symbol, filePath }) => {
-  if (symbol && typeof provider.resolveSymbol === 'function') {
-    const byName = provider.resolveSymbol({
-      symbol,
-      filePath: filePath ?? location?.filePath ?? null,
-    });
+const resolveRequestLocation = (provider, { location, symbol, filePath, explicitPosition }) => {
+  if (symbol) {
+    if (explicitPosition && provider.symbolAtPosition?.(location, symbol)) {
+      return { location, resolvedSymbol: symbol, resolution: 'verified-position' };
+    }
+    const candidates = provider.resolveSymbolCandidates?.({symbol, filePath});
+    if (candidates?.length > 1) return { location: null, resolvedSymbol: symbol, resolution: 'ambiguous', candidates };
+    const byName = candidates?.[0] ?? provider.resolveSymbol?.({symbol, filePath});
     if (byName) return { location: byName, resolvedSymbol: symbol, resolution: 'symbol' };
+    return { location: null, resolvedSymbol: symbol, resolution: 'unresolved' };
   }
-
-  if (location?.filePath) {
-    return {
-      location,
-      resolvedSymbol: symbol ?? null,
-      resolution: symbol ? 'position-fallback' : 'position',
-    };
-  }
-
-  return { location: null, resolvedSymbol: symbol ?? null, resolution: 'unresolved' };
+  if (location?.filePath) return { location, resolvedSymbol: null, resolution: 'position' };
+  return { location: null, resolvedSymbol: null, resolution: 'unresolved' };
 };
 
 const filterResults = (results, { includeTests, maxResults }) => {
@@ -86,7 +81,7 @@ const emptyImpactPayload = ({ action, symbol, provider, resolution, message }) =
       indexAvailable: false,
     },
     risk: {
-      level: 'low',
+      level: 'unknown',
       basis: 'heuristic',
       score: 0,
       reasons: [message],
@@ -111,6 +106,7 @@ export const smartCode = async ({
   strict = false,
   maxFiles = 50,
   cwd,
+  expectedHashes,
   _provider,
 } = {}) => {
   if (!SMART_CODE_ACTIONS.includes(action)) {
@@ -132,7 +128,7 @@ export const smartCode = async ({
     }
   }
 
-  const provider = _provider ?? createSemanticProvider({ root });
+  const provider = _provider ?? createSemanticProvider({ root, filePath: safeFilePath });
   const shouldDispose = !_provider && typeof provider.dispose === 'function';
 
   try {
@@ -154,8 +150,13 @@ export const smartCode = async ({
       location: request.location,
       symbol: request.symbol,
       filePath: safeFilePath,
+      explicitPosition: Number.isInteger(line) && Number.isInteger(character),
     });
 
+    if (resolved.resolution === 'ambiguous' && action !== 'diagnostics') {
+      return { success: false, action, symbol: request.symbol, confidence: 'none', resolution: 'ambiguous',
+        candidates: resolved.candidates, applied: false, error: 'Multiple declarations; specify filePath and, if needed, exact line and character (0-based).' };
+    }
     if (!resolved.location && action !== 'diagnostics') {
       if (action === 'rename') {
         return {
@@ -222,6 +223,10 @@ export const smartCode = async ({
 
       const blockingConflicts = planned.conflicts.filter((conflict) =>
         conflict.severity === 'error' || (strict === true && conflict.severity === 'warning'));
+      if (expectedHashes && planned._files?.some(file => expectedHashes[file.file] !== file.hash)) {
+        planned.conflicts.push({type:'stale-plan',severity:'error',message:'Rename plan no longer matches file hashes; regenerate preview.'});
+        blockingConflicts.push(planned.conflicts.at(-1));
+      }
       const canApply = planned.ok && blockingConflicts.length === 0;
 
       let applied = null;
@@ -241,7 +246,7 @@ export const smartCode = async ({
       });
 
       return {
-        success: canApply || isDryRun,
+        success: applied ? applied.success : canApply || isDryRun,
         action: 'rename',
         symbol: resolved.resolvedSymbol,
         newName: planned.newName ?? newName ?? null,
@@ -251,11 +256,12 @@ export const smartCode = async ({
         queryLocation: location,
         dryRun: isDryRun,
         canApply,
-        applied: Boolean(applied),
+        applied: applied?.success === true,
         conflicts: planned.conflicts,
         plan: planned.plan,
         ...(applied ? {
           written: applied.written,
+          ...(applied.error ? {error:applied.error,rollbackConflicts:applied.rollbackConflicts} : {}),
           diagnosticsAfter: applied.diagnostics,
         } : {}),
         ...(isDryRun && canApply
