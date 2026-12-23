@@ -7,7 +7,7 @@ import { projectRoot } from '../utils/runtime-config.js';
 import { KNOWLEDGE_SCHEMA, migrateProjectKnowledge, KNOWLEDGE_V11_SCHEMA, migrateKnowledgeV11 } from '../project-knowledge-store.js';
 
 export const STATE_DB_FILENAME = 'state.sqlite';
-export const SQLITE_SCHEMA_VERSION = 11;
+export const SQLITE_SCHEMA_VERSION = 12;
 export const ACTIVE_SESSION_SCOPE = 'project';
 export const STATE_DB_SOFT_MAX_BYTES = 32 * 1024 * 1024;
 const STATE_DB_BUSY_TIMEOUT_MS = 1000;
@@ -327,6 +327,7 @@ const MIGRATIONS = [
   },
   { version: 10, statements: KNOWLEDGE_SCHEMA, apply: migrateProjectKnowledge },
   { version: 11, statements: KNOWLEDGE_V11_SCHEMA, apply: migrateKnowledgeV11 },
+  { version: 12, statements: ["ALTER TABLE project_knowledge ADD COLUMN test_verification_json TEXT NOT NULL DEFAULT 'null'"] },
 ];
 
 let sqliteModulePromise = null;

@@ -1,3 +1,4 @@
+import { verificationFreshness } from './utils/test-evidence.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -102,9 +103,12 @@ export const describeKnowledge = (row, root) => {
   const files = parse(row.files_json,[]);
   const freshness = knowledgeFreshness(root,parse(row.fingerprints_json,{}),files);
   const outcome = row.outcome ?? (/^failed approach\s*:/i.test(row.text) || row.kind==='reported_blocker' ? 'failed' : 'unverified');
+  const linkedTest=parse(row.test_verification_json,null);
   return {key:row.key,kind:row.kind,text:row.text,status:row.status,revision:row.revision,outcome,
     recommendation:row.status==='invalidated' || outcome==='failed' ? 'avoid' : freshness!=='unchanged_files' || outcome!=='worked' ? 'recheck' : 'candidate',
     freshness,verification:'agent_reported_history',files,evidence:row.evidence,
+    ...(linkedTest ? {linkedTestEvidence:{id:linkedTest.id,status:linkedTest.status,recordedAt:linkedTest.recordedAt,counts:linkedTest.counts,cwd:linkedTest.cwd,
+      association:'agent_linked_observed_test_not_proof_of_causation',freshness:freshness==='unchanged_files'?'associated_files_unchanged':'recheck'}} : {}),
     ...(row.invalidation_reason ? {invalidationReason:row.invalidation_reason} : {}),recordedAt:row.updated_at};
 };
 const possibleDuplicates = (db, key, text, files) => {
@@ -176,7 +180,7 @@ export const storeReportedLesson = (db, item, root, { legacy = false } = {}) => 
 export const storeTestEvidence = (db, record) => {
   const files = [...new Set(record.files ?? [])].sort();
   const next = { ...record, files };
-  const key = hash(JSON.stringify([next.runner, next.command, files]));
+  const key = hash(JSON.stringify([next.runner, next.command, files,...(next.cwd && next.cwd!=='.'?[next.cwd]:[]),...(['no_tests','completed_unverified'].includes(next.status)?['incomplete']:[])]));
   const row = db.prepare('SELECT * FROM project_test_evidence WHERE key=?').get(key);
   const last = parse(row?.latest_json, null);
   const prior = parse(row?.previous_json, null);
@@ -227,10 +231,10 @@ const validateFiles = (files,root) => {
     if (relative === '..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative)) throw new Error('Knowledge file is outside the project: '+file);
   }
 };
-const isIdentical = ({old,status,outcome,evidence,text,files,fingerprints}) =>
+const isIdentical = ({old,status,outcome,evidence,text,files,fingerprints,linkedTest}) =>
   old?.kind==='reported_knowledge' && old.status===status && old.outcome===outcome && old.text===text
     && (status==='invalidated' ? old.invalidation_reason : old.evidence)===evidence
-    && old.files_json===JSON.stringify(files) && old.fingerprints_json===JSON.stringify(fingerprints);
+    && old.files_json===JSON.stringify(files) && old.fingerprints_json===JSON.stringify(fingerprints) && (old.test_verification_json??'null')===JSON.stringify(linkedTest??null);
 
 export const planKnowledgeChanges = (db, entries, root) => {
   if (entries === undefined) return [];
@@ -252,7 +256,20 @@ export const planKnowledgeChanges = (db, entries, root) => {
     validateFiles(item.files,root);
     const files = getFiles(item.files ?? parse(old?.files_json, []),root);
     const fingerprints = status==='invalidated' ? parse(old?.fingerprints_json,{}) : fingerprint(root,files);
-    const plan = {key,requestedKey,old,status,outcome,evidence,text,files,fingerprints};
+    let linkedTest=null;
+    const previousLink=parse(old?.test_verification_json,null);
+    if(status==='invalidated') linkedTest=previousLink;
+    else if(item.testEvidenceId!==undefined){
+      if(typeof item.testEvidenceId!=='string'||item.testEvidenceId.length>80||outcome!=='worked') throw new Error('testEvidenceId requires outcome worked and an observed passing test ID.');
+      if(previousLink?.id===item.testEvidenceId) linkedTest=previousLink;
+      else {
+        const row=db.prepare(`SELECT latest_json FROM project_test_evidence WHERE json_extract(latest_json,'$.verification.id')=? LIMIT 1`).get(item.testEvidenceId);
+        linkedTest=parse(row?.latest_json,null)?.verification;
+      }
+      if(!linkedTest||verificationFreshness(linkedTest,root)!=='verified_snapshot') throw new Error('Test evidence is missing, unpinned, failed or stale; run tests on the current Git snapshot.');
+      if(files.length===0||!files.every(file=>linkedTest.cwd==='.'||file.startsWith(linkedTest.cwd+'/'))) throw new Error('Knowledge files are outside the observed test application scope.');
+    } else if(old && old.text===text && old.outcome===outcome && old.evidence===evidence && old.files_json===JSON.stringify(files) && old.fingerprints_json===JSON.stringify(fingerprints)) linkedTest=previousLink;
+    const plan = {key,requestedKey,old,status,outcome,evidence,text,files,fingerprints,linkedTest};
     if (old && old.revision !== item.expectedRevision && !(item.expectedRevision===undefined && isIdentical(plan))) throw new Error(`Knowledge revision conflict for ${key}: expectedRevision=${old.revision} is required.`);
     if (!old && item.expectedRevision !== undefined) throw new Error(`Knowledge key not found: ${key}.`);
     return plan;
@@ -262,7 +279,7 @@ export const planKnowledgeChanges = (db, entries, root) => {
 export const applyKnowledgeChanges = (db, plans, _root, sessionId) => {
   const changed = [];
   for (const plan of plans) {
-    const {key,requestedKey,old,status,outcome,evidence,text,files,fingerprints} = plan;
+    const {key,requestedKey,old,status,outcome,evidence,text,files,fingerprints,linkedTest} = plan;
     const at = new Date().toISOString();
     if (!old) {
       const duplicate = exactDuplicate(db,text,files,outcome,key);
@@ -287,13 +304,13 @@ export const applyKnowledgeChanges = (db, plans, _root, sessionId) => {
     const superseded = [...new Set([...parse(old?.superseded_hashes_json,[]),
       ...(old?.text && old.text !== text ? ['reported_completed','reported_decision'].map(kind=>factHash(kind,old.text)) : [])])];
     db.prepare(`INSERT INTO project_knowledge
-      (key,kind,text,goal,files_json,evidence,fingerprints_json,search_text,status,revision,recorded_at,updated_at,outcome,invalidation_reason)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET
+      (key,kind,text,goal,files_json,evidence,fingerprints_json,search_text,status,revision,recorded_at,updated_at,outcome,invalidation_reason,test_verification_json)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET
       kind=excluded.kind,text=excluded.text,goal=excluded.goal,files_json=excluded.files_json,evidence=excluded.evidence,
       fingerprints_json=excluded.fingerprints_json,search_text=excluded.search_text,status=excluded.status,
-      revision=excluded.revision,updated_at=excluded.updated_at,outcome=excluded.outcome,invalidation_reason=excluded.invalidation_reason`)
+      revision=excluded.revision,updated_at=excluded.updated_at,outcome=excluded.outcome,invalidation_reason=excluded.invalidation_reason,test_verification_json=excluded.test_verification_json`)
       .run(key,'reported_knowledge',text,'',JSON.stringify(files),status==='invalidated' ? old.evidence : evidence,JSON.stringify(fingerprints),
-        searchText(key,text,files),status,revision,old?.recorded_at ?? at,at,outcome,status==='invalidated' ? evidence : '');
+        searchText(key,text,files),status,revision,old?.recorded_at ?? at,at,outcome,status==='invalidated' ? evidence : '',JSON.stringify(linkedTest??null));
     db.prepare('UPDATE project_knowledge SET superseded_hashes_json=? WHERE key=?').run(JSON.stringify(superseded),key);
     db.prepare('DELETE FROM project_knowledge_revisions WHERE knowledge_key=? AND revision NOT IN (SELECT revision FROM project_knowledge_revisions WHERE knowledge_key=? ORDER BY revision DESC LIMIT 8)').run(key,key);
     addSource(db,key,sessionId);

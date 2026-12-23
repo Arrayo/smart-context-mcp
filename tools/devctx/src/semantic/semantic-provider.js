@@ -35,13 +35,13 @@ export const normalizeSemanticRequest = ({ action, location, symbol, filePath } 
   };
 };
 
-export const createSemanticProvider = ({ root = process.cwd(), forceFallback = false } = {}) => {
+export const createSemanticProvider = ({ root = process.cwd(), forceFallback = false, filePath } = {}) => {
   if (forceFallback) {
     return createFallbackSemanticProvider({ reason: 'forced fallback' });
   }
 
   try {
-    return createTypeScriptProvider({ root });
+    return createTypeScriptProvider({ root, filePath });
   } catch (error) {
     return createFallbackSemanticProvider({
       reason: error?.message ?? 'failed to initialize TypeScript semantic provider',

@@ -429,7 +429,9 @@ Prefer devctx MCP for non-trivial tasks:
 - smart_turn(start, userPrompt, ensureSession=true) before multi-step work
 - smart_context(...) or smart_search(intent=...) to build context cheaply
 - smart_read(outline|signatures|symbol) before full reads
-- smart_shell instead of Shell for safe diagnostics
+- smart_shell for diagnostics; smart_test(plan) to find the scoped runner, then run relevant trusted tests. Never call planning, empty, unknown or stale results verified.
+- Preview multi-file edits/renames and pass expectedHashes when applying. Resolve ambiguous targets before editing.
+- Keep contextDelta.id only while the previous context is retained; attach a current passing testEvidenceId to worked knowledge when useful.
 - smart_turn(end, event=milestone) after meaningful progress; use update.knowledge for durable technical solutions only, with evidence, affected files and a stable key. Search related keys with smart_knowledge if needed; reuse key + revision to improve or invalidate. Set outcome=worked/failed/partial/unverified, never recommend failed or invalidated lessons. needs_review means files changed; unchanged_files and historical test evidence are not current verification. Do not save routine status.
 
 Tool substitution rules (use devctx INSTEAD of native tools):

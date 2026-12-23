@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.7.0] - 2026-12-23
+
+- Add explicit scoped test planning, actual test counts, bounded debug context and Git-snapshot test evidence; zero/skipped/unknown test counts never verify.
+- Stop playbooks on failed checks; plan preflight by default. Add installed Python, Go, JVM and .NET runner adapters with explicit coverage limitations.
+- Stage multi-file edits and semantic renames, guard expected hashes/matches, expose better previews and block ambiguous/unresolved symbol mutations.
+- Resolve configured local module imports, improve module test recognition, and surface project instructions, application scripts and literal HTTP contract hints.
+- Add opt-in incremental context delivery receipts and schema 12 migration for verified test associations to durable knowledge.
+- Extend regression tests, local runner coverage and release evaluation.
+
 ## [2.6.0] - 2026-12-21
 
 - Model evidence-reported outcomes separately from validity; preserve failed and invalidated lessons as explicit anti-patterns and retain bounded material revision history.

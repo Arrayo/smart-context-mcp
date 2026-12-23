@@ -46,7 +46,8 @@ describe('next-actions :: deriveStartActions', () => {
     });
     assert.equal(actions[0].tool, 'smart_read_batch');
     assert.deepEqual(actions[0].args.files, [{ path: 'src/a.js', mode: 'outline' }, { path: 'src/b.js', mode: 'outline' }]);
-    assert.equal(actions[1].args.filePath, 'src/a.js');
+    assert.equal(actions[1].tool, 'smart_context');
+    assert.equal(actions[1].args.entryFile, 'src/a.js');
   });
 
   it('guided_refresh also supports path-keyed and string entries', () => {

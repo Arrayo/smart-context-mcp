@@ -16,7 +16,7 @@ steps:
       limit: 3
   - tool: smart_context
     args:
-      task: "Debug last failing test"
+      task: "Debug last failing test {{lastFailure.record.debugBundle.contextQuery}} {{lastFailure.record.command}}"
       intent: debug
       maxTokens: 8000
   - tool: smart_test

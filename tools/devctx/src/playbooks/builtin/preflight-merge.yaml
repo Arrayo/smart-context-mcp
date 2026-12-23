@@ -1,7 +1,9 @@
 name: preflight-merge
-description: Review preflight + affected tests + milestone checkpoint
+description: Review and affected-test plan; explicitly set runTests=true to execute the selected application suite
 defaults:
   ref: HEAD
+  runTests: false
+  cwd: "."
 stopOnFail: true
 steps:
   - tool: smart_review
@@ -14,7 +16,14 @@ steps:
     args:
       action: affected
       diff: "{{args.ref}}"
+  - tool: smart_test
+    label: verification
+    when: "{{args.runTests}}"
+    args:
+      action: run
+      cwd: "{{args.cwd}}"
   - tool: smart_turn
+    when: "{{verification.passed}}"
     args:
       phase: end
       event: milestone

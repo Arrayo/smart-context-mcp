@@ -28,14 +28,14 @@ export const forgetCheckpointLearning = (db, sessionId) => {
   return keys.length;
 };
 
-export const recordTestObservation = async ({ runner, command, status, exitCode, files, failures } = {}) => {
-  if (!['passed', 'failed'].includes(status)) return false;
+export const recordTestObservation = async ({ runner, command, status, exitCode, files, failures, verification, cwd } = {}) => {
+  if (!['passed', 'failed','no_tests','completed_unverified'].includes(status)) return false;
   try {
     if (getRepoMutationSafety().shouldBlock) return false;
     await withStateDb(db => {
       db.exec('BEGIN IMMEDIATE');
       try {
-        storeTestEvidence(db,{runner,command:compact(command),status,exitCode,
+        storeTestEvidence(db,{runner,command:compact(command),status,exitCode,cwd:cwd??'.', ...(verification ? {verification} : {}),
           files:getFiles(files,projectRoot),
           evidence:(failures ?? []).slice(0,2).map(f=>compact(f.context)),
           recordedAt:new Date().toISOString()});
@@ -76,6 +76,7 @@ export const recallKnowledgeFromDb = (db,{ task, sessionId, scope = projectRoot,
           candidates.push({score:score + (row.kind==='reported_knowledge' ? 1 : 0),
             kind:row.kind,text:row.text,key:row.key,revision:row.revision,
             ...(row.evidence ? {evidence:compact(row.evidence,180)} : {}),
+            ...(reported.linkedTestEvidence?{linkedTestEvidence:{id:reported.linkedTestEvidence.id,status:reported.linkedTestEvidence.status,association:reported.linkedTestEvidence.association}}:{}),
             ...(row.kind==='reported_knowledge' || reported.recommendation==='avoid' ? {
               outcome:reported.outcome,status:reported.status,recommendation:reported.recommendation,freshness:reported.freshness,
               ...(row.invalidation_reason ? {invalidationReason:compact(row.invalidation_reason,180)} : {}),
@@ -85,7 +86,7 @@ export const recallKnowledgeFromDb = (db,{ task, sessionId, scope = projectRoot,
         for (const row of selectRelevantRows(db,'project_test_evidence',query)) {
           const latest = parse(row.latest_json,null);
           const previous = parse(row.previous_json,null);
-          for (const record of [latest,previous].filter(Boolean)) {
+          for (const record of [latest,previous].filter(record=>record && ['passed','failed'].includes(record.status))) {
             if (!scoped(record.files ?? [])) continue;
             const text = compact([record.command, ...(record.evidence ?? [])].join(' — '),320);
             const score = relevance(query,text + ' ' + (record.files ?? []).join(' '));
@@ -94,7 +95,8 @@ export const recallKnowledgeFromDb = (db,{ task, sessionId, scope = projectRoot,
             candidates.push({score:score + (superseded ? 2 : 1),kind:'observed_test_' + record.status,
               text,recordedAt:record.recordedAt,
               ...(superseded ? {latestObservedRun:{status:latest.status,recordedAt:latest.recordedAt}} : {}),
-              verification:'past_test_run_not_current_verification'});
+              verification:'past_test_run_not_current_verification',
+              ...(record.verification ? {testEvidenceId:record.verification.id,observedVerification:record.verification.status} : {})});
           }
         }
       }

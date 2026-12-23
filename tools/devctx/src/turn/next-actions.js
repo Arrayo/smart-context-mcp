@@ -21,7 +21,7 @@ const inferIntentFromPrompt = (prompt) => {
   return inferIntent(prompt);
 };
 
-const truncatePrompt = (prompt, limit = 80) => {
+const truncatePrompt = (prompt, limit = 1000) => {
   if (typeof prompt !== 'string') return '';
   const clean = prompt.trim().replace(/\s+/g, ' ');
   return clean.length > limit ? `${clean.slice(0, limit)}…` : clean;
@@ -49,7 +49,7 @@ export const deriveStartActions = ({ prompt, intent, mode, refreshedContext, sum
       .filter(Boolean);
     return [
       action('smart_read_batch', { files: top.map((path) => ({ path, mode: 'outline' })) }, 'Start from refreshed top files in outline mode (cheapest) before any full reads', 'first'),
-      action('smart_read', { mode: 'symbol', filePath: top[0], symbol: '<key symbol>' }, 'Drill into a specific symbol once you have the structure', 'on-demand'),
+      action('smart_context', { task: shortPrompt, entryFile: top[0], intent: retrievalIntent, detail: 'balanced' }, 'Retrieve relevant implementation and tests from the refreshed entry file', 'on-demand'),
       action('smart_turn', { phase: 'end', event: 'milestone' }, 'Checkpoint on first meaningful progress'),
     ];
   }
@@ -76,7 +76,7 @@ export const deriveStartActions = ({ prompt, intent, mode, refreshedContext, sum
     actions.push(
       action('smart_test', { action: 'affected' }, 'List tests impacted by the current diff via the import graph', 'first'),
       action('smart_context', { task: shortPrompt, intent: 'tests' }, 'Pull the related sources + tests together'),
-      action('smart_test', { action: 'run', runner: 'node-test' }, 'Run the affected tests once you have a candidate fix', 'on-demand'),
+      action('smart_test', { action: 'plan' }, 'Detect the project runner; execute only the scoped tests when authorized', 'on-demand'),
       action('smart_turn', { phase: 'end', event: 'milestone' }, 'Checkpoint after green'),
     );
   } else if (finalIntent === 'review') {

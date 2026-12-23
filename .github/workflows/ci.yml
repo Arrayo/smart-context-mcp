@@ -47,3 +47,6 @@ jobs:
       - name: Workspace Scale Gate
         if: matrix.node-version == 22
         run: node evals/workspace-scale.js 15000
+      - name: Development Workflow Gate
+        if: matrix.node-version == 22
+        run: npm run eval:development

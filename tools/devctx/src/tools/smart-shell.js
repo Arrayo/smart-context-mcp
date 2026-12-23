@@ -3,6 +3,9 @@ import { promisify } from 'node:util';
 import { rgPath } from '@vscode/ripgrep';
 import { buildMetrics, persistMetrics } from '../metrics.js';
 import { projectRoot } from '../utils/paths.js';
+import { resolveSafePath } from '../utils/fs.js';
+import { parseTestCounts } from '../utils/test-evidence.js';
+import fs from 'node:fs';
 import { pickRelevantLines, truncate, uniqueLines } from '../utils/text.js';
 import { recordToolUsage } from '../usage-feedback.js';
 import { recordDecision, DECISION_REASONS, EXPECTED_BENEFITS } from '../decision-explainer.js';
@@ -159,8 +162,15 @@ const validateCommand = (command, tokens) => {
     return `Git subcommand not allowed: ${subcommand ?? '(missing)'}. Allowed: ${[...allowedGitSubcommands].join(', ')}`;
   }
 
+  if (baseCommand==='git') {
+    const args=tokens.slice(2);
+    if(args.some(arg=>/^(?:--output(?:=|$)|--ext-diff$|--textconv$|--exec(?:=|$)|--paginate$)/.test(arg)))return 'Git write/execute option not allowed';
+    if(subcommand==='branch'&&args.some(arg=>/^(?:-[dDmMcCftu]|--(?:delete|move|copy|force|track|set-upstream-to|unset-upstream|edit-description))/.test(arg)))return 'Git branch mutation not allowed';
+    if(subcommand==='branch'&&args.length&& !args.some(arg=>/^(?:--list|--show-current|--contains|--no-contains|--merged|--no-merged|--all|--remotes|-a|-r|-l|-v|-vv)(?:=|$)/.test(arg))) return 'Only explicit branch listing is allowed';
+  }
+  if(baseCommand==='rg'&&tokens.some(arg=>/^(?:--pre(?:=|$)|--pre-glob(?:=|$)|--hostname-bin(?:=|$))/.test(arg)))return 'External ripgrep commands are not allowed';
   if (baseCommand === 'find') {
-    const dangerousArgs = ['-exec', '-execdir', '-delete', '-ok', '-okdir'];
+    const dangerousArgs = ['-exec', '-execdir', '-delete', '-ok', '-okdir','-fprint','-fprint0','-fprintf','-fls'];
     const hasDangerous = tokens.some((t) => dangerousArgs.includes(t));
     if (hasDangerous) {
       return `find argument not allowed: ${tokens.find((t) => dangerousArgs.includes(t))}`;
@@ -346,7 +356,7 @@ const buildBlockedResult = async (command, message) => {
   };
 };
 
-export const smartShell = async ({ command }) => {
+export const smartShell = async ({ command, cwd, timeoutMs:requestedTimeout, _testEvidence = false }) => {
   let tokens;
 
   try {
@@ -376,10 +386,18 @@ export const smartShell = async ({ command }) => {
     args.splice(insertAt, 0, '-maxdepth', '8');
   }
 
+  let directory;
+  try {
+    directory=resolveSafePath(cwd ?? '.',projectRoot);
+    if (!fs.statSync(directory).isDirectory()) throw new Error('cwd must be a directory');
+  } catch (error) { return buildBlockedResult(command,error.message); }
   const resolvedFile = file === 'rg' ? rgPath : file;
-  const timeoutMs = getTimeoutMs();
+  const timeoutMs=Number.isInteger(requestedTimeout)&&requestedTimeout>=1000&&requestedTimeout<=300000?requestedTimeout:getTimeoutMs();
+  const childEnv={...process.env};
+  delete childEnv.NODE_TEST_CONTEXT;
   const execution = await execFile(resolvedFile, args, {
-    cwd: projectRoot,
+    cwd: directory,
+    env:childEnv,
     maxBuffer: 1024 * 1024 * 10,
     timeout: timeoutMs,
   }).then(
@@ -462,6 +480,7 @@ export const smartShell = async ({ command }) => {
     exitCode: execution.code,
     blocked: false,
     output: compressedText,
+    ...(_testEvidence ? {testCounts:parseTestCounts(rawText), diagnosticOutput:rawText.slice(-16000)} : {}),
     ...(execution.timedOut ? { timedOut: true } : {}),
     ...(execution.executionError ? { executionError: true } : {}),
     ...(captured.saved
