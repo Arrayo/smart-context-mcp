@@ -20,6 +20,39 @@ CREATE TABLE IF NOT EXISTS client_bindings(client_key TEXT PRIMARY KEY, task_id 
 CREATE TABLE IF NOT EXISTS activity(task_id TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL, item TEXT NOT NULL, recorded TEXT NOT NULL, PRIMARY KEY(task_id,kind,item));
 CREATE TABLE IF NOT EXISTS imports(source TEXT PRIMARY KEY, imported_at TEXT NOT NULL, details TEXT NOT NULL);
 `;
+// SQLite can return BUSY immediately when another process is switching the
+// journal mode, even with busy_timeout set. Retrying acquisition is safe; never
+// replay a transaction body (which may already have performed side effects).
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+const isBusy = error => Number.isInteger(error?.errcode) && [5,6].includes(error.errcode & 0xff);
+const assertKnownFormat = db => {
+  const tables=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
+  if(!tables.length) return;
+  const version=tables.includes('meta')&&db.prepare("SELECT value FROM meta WHERE key='schema'").get()?.value;
+  if(!version) throw new Error('Unknown database format; preserve the original.');
+  if(version!=='1') throw new Error('Unsupported memory schema; preserve the database and upgrade the server.');
+};
+const beginStoreTransaction = (db,timeout) => {
+  const deadline=performance.now()+timeout;
+  let delay=5;
+  for(;;) {
+    try {
+      db.exec('PRAGMA busy_timeout='+Math.max(1,Math.ceil(deadline-performance.now()))+'; PRAGMA foreign_keys=ON;');
+      if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal') {
+        // Validate before changing journal settings on someone else's database.
+        assertKnownFormat(db);
+        if(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode!=='wal') throw new Error('Unable to enable WAL for the memory database.');
+      }
+      db.exec('BEGIN IMMEDIATE');
+      return;
+    } catch(error) {
+      const remaining=deadline-performance.now();
+      if(!isBusy(error)||remaining<=0) throw error;
+      Atomics.wait(sleepBuffer,0,0,Math.min(delay,remaining));
+      delay=Math.min(delay*2,50);
+    }
+  }
+};
 export const openStore = (repo, scope = 'project', operation = db => db) => {
   if (scope === 'global' && !repo.globalEnabled) throw new Error('Global memory is disabled. Set DEVCTX_GLOBAL_MEMORY=true to opt in.');
   const file = scope === 'global' ? repo.globalFile : repo.stateFile;
@@ -34,17 +67,12 @@ export const openStore = (repo, scope = 'project', operation = db => db) => {
   }
   const db = new DatabaseSync(file);
   try {
-    db.exec('PRAGMA busy_timeout='+(process.env.DEVCTX_HOOK==='1'?250:10000));
-    const existingTables=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
-    if(existingTables.length&&(!existingTables.includes('meta')||!db.prepare("SELECT value FROM meta WHERE key='schema'").get()))throw new Error('Unknown database format; preserve the original.');
-    db.exec('PRAGMA busy_timeout='+(process.env.DEVCTX_HOOK==='1'?250:10000)+'; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;');
+    beginStoreTransaction(db,process.env.DEVCTX_HOOK==='1'?250:10000);
     try {
-      const before=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
-      if(before.length && (!before.includes('meta')||!db.prepare("SELECT value FROM meta WHERE key='schema'").get())) throw new Error('Unknown database format; preserve the original.');
+      // Revalidate under the write lock, then create/migrate atomically.
+      assertKnownFormat(db);
       db.exec(SCHEMA);
       if(!db.prepare('PRAGMA table_info(aliases)').all().some(column=>column.name==='details'))db.exec('ALTER TABLE aliases ADD COLUMN details TEXT');
-      const version=db.prepare("SELECT value FROM meta WHERE key='schema'").get()?.value;
-      if (version && version !== '1') throw new Error('Unsupported memory schema; preserve the database and upgrade the server.');
       db.prepare("INSERT OR IGNORE INTO meta VALUES ('schema','1')").run();
       if(scope==='project'&&process.env.DEVCTX_CORE_DB_PATH) {
         const owner=repo.commonDir||repo.root;
@@ -56,6 +84,6 @@ export const openStore = (repo, scope = 'project', operation = db => db) => {
       const value=operation(db);
       db.exec('COMMIT');
       return value;
-    } catch(error) { db.exec('ROLLBACK'); throw error; }
+    } catch(error) { try { db.exec('ROLLBACK'); } catch { /* preserve the original error */ } throw error; }
   } finally { db.close(); }
 };

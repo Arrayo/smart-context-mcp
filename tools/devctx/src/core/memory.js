@@ -29,9 +29,42 @@ const related = (rows,body,key) => rows.filter(row=>row.id!==key).map(row=>{
 }).filter(hit=>hit.score>=0.55 || hit.possibleContradiction || (hit.sameSymbol&&hit.score>=0.25))
   .sort((a,b)=>Number(b.possibleContradiction)-Number(a.possibleContradiction)||b.score-a.score).slice(0,8);
 
-export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status,outcome,offset=0,limit=8, includeLegacy=true}={}) => {
+// Safety checks must see active contradictory lessons even when the caller filters results.
+const conflictsFor = (rows,body,key) => related(rows.filter(row=>rowBody(row).status==='active'),body,key).filter(hit=>hit.possibleContradiction);
+const decorateRecall = (row,repo,scope,all) => {
+  const entry=decorate(row,repo,scope);
+  const conflicts=conflictsFor(all,rowBody(row),row.id);
+  if(conflicts.length && entry.recommendation==='candidate') entry.recommendation='recheck';
+  return {...entry,...(conflicts.length?{possibleContradictions:conflicts}:{})};
+};
+
+// Exact-file edit warnings are independent of search pagination. Give known
+// failures and explicit traps priority, then contradictions and stale notes.
+// Stop evaluating once the small warning budget is filled.
+export const fileWarnings = (db,repo,files,limit=2) => {
+  const all=allRows(db);
+  const matching=all.map(row=>({row,body:rowBody(row)})).filter(({body})=>
+    body.status!=='deleted'&&files.some(file=>(body.files||[]).includes(file)));
+  const known=({body})=>body.status==='invalidated'||body.outcome==='failed'?2:
+    body.tags?.some(tag=>/^(pitfall|trap|gotcha|trampa)$/i.test(tag))?1:0;
+  const selected=matching.filter(item=>known(item)>0).sort((a,b)=>known(b)-known(a)).slice(0,limit)
+    .map(({row})=>decorateRecall(row,repo,'project',all));
+  if(selected.length===limit)return selected;
+  const stale=[];
+  for(const item of matching) {
+    if(known(item)>0)continue;
+    const entry=decorateRecall(item.row,repo,'project',all);
+    if(entry.possibleContradictions?.length)selected.push(entry);
+    else if(entry.freshness==='needs_review'&&stale.length<limit)stale.push(entry);
+    if(selected.length===limit)break;
+  }
+  return [...selected,...stale].slice(0,limit);
+};
+
+export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status,outcome,offset=0,limit=8,includeLegacy=true}={}) => {
   const terms=words(query);
-  const rows=allRows(db).filter(row=>{
+  const all=allRows(db);
+  const rows=all.filter(row=>{
     const body=rowBody(row); return (status?body.status===status:body.status!=='deleted')&&(!outcome||body.outcome===outcome)&&(includeLegacy||!body.legacy);
   });
   const docTerms=rows.map(row=>words([row.id,rowBody(row).text,...(rowBody(row).tags||[]),...(rowBody(row).symbols||[]),...(rowBody(row).files||[])].join(' ')));
@@ -47,13 +80,8 @@ export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status
     const relevant=exactFile||exactSymbol||exactKey||(terms.size===1?matched.length===1:matched.length>=2&&lexical>=0.32);
     return {row,score:lexical+(exactFile?2:0)+(exactSymbol?3:0)+(exactKey?5:0),relevant};
   }).filter(hit=>hit.relevant).sort((a,b)=>b.score-a.score||b.row.updated.localeCompare(a.row.updated)||a.row.id.localeCompare(b.row.id));
-  const entries=ranked.slice(offset,offset+limit).map(hit=>{
-    const result=decorate(hit.row,repo,scope);
-    const conflicts=related(rows,rowBody(hit.row),hit.row.id).filter(other=>other.possibleContradiction&&other.status==='active');
-    if(conflicts.length && result.recommendation==='candidate') result.recommendation='recheck';
-    return {...result,score:Number(hit.score.toFixed(3)),...(conflicts.length?{possibleContradictions:conflicts}: {})};
-  });
-  return {entries,total:ranked.length,nextOffset:offset+limit<ranked.length?offset+limit:null, retrieval:'lexical + technical bilingual aliases + exact file/symbol; not embedding semantics'};
+  const entries=ranked.slice(offset,offset+limit).map(hit=>({...decorateRecall(hit.row,repo,scope,all),score:Number(hit.score.toFixed(3))}));
+  return {entries,total:ranked.length,nextOffset:offset+limit<ranked.length?offset+limit:null,retrieval:'lexical + technical bilingual aliases + exact file/symbol; not embedding semantics'};
 };
 const checkRevision = (row,revision) => {
   if(row && row.revision!==revision) throw new Error('Revision conflict: expectedRevision='+row.revision+' for '+row.id+'. Read it before updating.');
@@ -73,7 +101,7 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
     const row=getRow(db,key);
     if(action==='get') {
       if(!row) return {success:false,error:'Memory key not found.'};
-      const conflicts=related(allRows(db),rowBody(row),row.id).filter(other=>other.possibleContradiction&&other.status==='active');
+      const conflicts=conflictsFor(allRows(db),rowBody(row),row.id);
       const entry=decorate(row,repo,scope);
       if(conflicts.length&&entry.recommendation==='candidate')entry.recommendation='recheck';
       const count=db.prepare('SELECT count(*) AS total FROM revisions WHERE id=?').get(row.id).total;

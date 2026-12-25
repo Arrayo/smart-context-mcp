@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, fork } from 'node:child_process';
+import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { repository } from '../src/core/repository.js';
+import { openStore } from '../src/core/database.js';
 import { taskOperation as task } from '../src/core/task.js';
 import { memoryOperation as memory } from '../src/core/memory.js';
 import { hashProjectPath } from '../src/global-memory/scrub.js';
@@ -287,10 +289,12 @@ test('independent stdio server processes cannot overwrite concurrent changes',as
   }));
   const call=async(client,name,args)=>{const r=await client.callTool({name,arguments:args});return {body:JSON.parse(r.content[0].text),error:!!r.isError};};
   const creates=await Promise.all(clients.map(client=>call(client,'smart_task',{action:'start',ticket:'FRONT-2',goal:'Concurrent ticket'})));
+  assert.ok(creates.every(result=>!result.error&&result.body.success),JSON.stringify(creates));
   assert.equal(creates[0].body.task.taskId,creates[1].body.task.taskId);
   const first=creates[0].body.task;
   const results=await Promise.all(clients.map((client,i)=>call(client,'smart_task',{action:'save',taskId:first.taskId,expectedRevision:1,update:{nextStep:'change '+i}})));
   assert.equal(results.filter(r=>!r.error).length,1);assert.equal(results.filter(r=>r.error).length,1);
+  assert.match(results.find(r=>r.error).body.error,/revision conflict/i);
 });
 
 test('close session keeps open items; explicit completion requires resolution; preview reports its limit',t=>{
@@ -378,4 +382,114 @@ test('Node spec runner output records counts without falsely treating zero or pa
   assert.equal(summarizeTestRun(0,parseTestCounts('ℹ tests 0\nℹ pass 0\nℹ fail 0')).status,'no_tests');
   assert.equal(summarizeTestRun(0,parseTestCounts('ℹ tests 1')).status,'completed_unverified');
   assert.equal(summarizeTestRun(1,parseTestCounts('ℹ tests 1\nℹ pass 0\nℹ fail 1')).status,'failed');
+});
+
+
+const databaseWorker=async t=>{
+  const env={...process.env};delete env.NODE_TEST_CONTEXT;
+  const child=fork(path.join(packageRoot,'tests','fixtures','core-db-worker.mjs'),[],{env,stdio:['ignore','ignore','pipe','ipc']});
+  t.after(()=>child.kill());
+  const ready=await once(child,'message');assert.equal(ready[0].ready,true);
+  return child;
+};
+const writeWorker=async(child,repo,worker,hook=false)=>{
+  const response=once(child,'message');child.send({repo,worker,hook});return (await response)[0];
+};
+test('cold SQLite initialization survives repeated simultaneous independent-process writes', {timeout:30000}, async t=>{
+  const f=fixture(t),workers=await Promise.all(Array.from({length:8},()=>databaseWorker(t)));
+  for(let round=0;round<24;round++){
+    const repo={...f.repo,stateFile:path.join(f.dir,'cold-'+round+'.sqlite')};
+    const results=await Promise.all(workers.map((worker,i)=>writeWorker(worker,repo,i)));
+    assert.ok(results.every(result=>result.ok),JSON.stringify({round,results}));
+    const db=new DatabaseSync(repo.stateFile,{readOnly:true});
+    try {
+      assert.equal(db.prepare("SELECT count(*) n FROM meta WHERE key LIKE 'worker-%'").get().n,workers.length);
+      assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+      assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
+    } finally {db.close();}
+  }
+});
+test('hook contention has a bounded wait; failed operations must not replay or persist', {timeout:10000}, async t=>{
+  const {repo}=fixture(t);openStore(repo,'project',()=>{});
+  const child=await databaseWorker(t),holder=new DatabaseSync(repo.stateFile);
+  holder.exec('BEGIN IMMEDIATE');
+  try {
+    const result=await writeWorker(child,repo,0,true);
+    assert.equal(result.ok,false);assert.equal(result.errcode&0xff,5);assert.ok(result.elapsedMs<2000,JSON.stringify(result));
+  } finally {holder.exec('ROLLBACK');holder.close();}
+  assert.equal((await writeWorker(child,repo,0)).ok,true);
+  let calls=0;
+  assert.throws(()=>openStore(repo,'project',db=>{calls++;db.prepare('INSERT INTO meta VALUES (?,?)').run('must-not-persist','x');throw Object.assign(new Error('simulated busy inside operation'),{errcode:5});}),/simulated busy/);
+  assert.equal(calls,1);
+  assert.equal(openStore(repo,'project',db=>db.prepare("SELECT 1 FROM meta WHERE key='must-not-persist'").get()),undefined);
+});
+test('unknown and unsupported databases remain unchanged when opening is refused',t=>{
+  const f=fixture(t);
+  for(const [name,sql,pattern] of [
+    ['unknown','CREATE TABLE unrelated(value); INSERT INTO unrelated VALUES (1);',/Unknown database format/],
+    ['unsupported',"CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); INSERT INTO meta VALUES ('schema','99');",/Unsupported memory schema/],
+  ]){
+    const repo={...f.repo,stateFile:path.join(f.dir,name+'.sqlite')};const db=new DatabaseSync(repo.stateFile);db.exec(sql);db.close();
+    const before=fs.readFileSync(repo.stateFile);
+    assert.throws(()=>openStore(repo,'project',()=>{}),pattern);
+    assert.deepEqual(fs.readFileSync(repo.stateFile),before);
+  }
+});
+test('outcome filtering must never hide a contradictory active memory',t=>{
+  const {repo}=fixture(t);
+  learn(repo,'allow','Use fake timers with flaky clock specs.',{symbols:['useTimer']});
+  learn(repo,'deny','Do not use fake timers with flaky clock specs.',{outcome:'failed',symbols:['useTimer']});
+  const filtered=memory(repo,{action:'search',query:'flaky timers',outcome:'worked'});
+  assert.equal(filtered.entries.length,1);assert.equal(filtered.entries[0].recommendation,'recheck');
+  assert.ok(filtered.entries[0].possibleContradictions.some(hit=>hit.key==='deny'));
+});
+test('older traps remain visible in edit warnings despite newer benign notes',async t=>{
+  const f=fixture(t);const {handleHook}=await import('../src/core/hooks.js');
+  learn(f.repo,'old-failure','Do not use fake timers with flaky clock specs.',{outcome:'failed'});
+  learn(f.repo,'old-trap','Remember the framework compatibility restriction.',{tags:['pitfall']});
+  for(let i=0;i<12;i++)learn(f.repo,'ordinary-'+i,'Reference documentation number '+i+' for unrelated display labels.');
+  openStore(f.repo,'project',db=>db.prepare("UPDATE memory SET updated='2000-01-01' WHERE id IN ('old-failure','old-trap')").run());
+  const message=handleHook(f.repo,{session_id:'warning',hook_event_name:'PreToolUse',tool_name:'Edit',tool_input:{file_path:path.join(f.root,'timer.js')}});
+  assert.match(message,/old-failure/);assert.match(message,/old-trap/);assert.equal(message.split('\n').length,2);
+});
+test('evidence tie uses insertion order and inconsistent counts never imply passed',t=>{
+  const {repo}=fixture(t),a=start(repo,'Verify latest evidence');
+  const record=(evidenceId,output)=>task(repo,{action:'record_test',taskId:a.taskId,test:{evidenceId,command:'node --test',exitCode:0,output}}).evidence;
+  record('a-first','# tests 1\n# pass 1\n# fail 0');
+  const second=record('z-second','# tests 1\n# pass 2\n# fail 0');assert.equal(second.status,'completed_unverified');
+  openStore(repo,'project',db=>db.prepare("UPDATE evidence SET created='2026-01-01T00:00:00.000Z'").run());
+  assert.equal(task(repo,{action:'get',taskId:a.taskId}).recentEvidence[0].id,'z-second');
+  assert.equal(summarizeTestRun(null,parseTestCounts('# tests 1\n# pass 1\n# fail 0')).status,'completed_unverified');
+  assert.equal(summarizeTestRun(0,parseTestCounts('# tests 0\n# pass 1\n# fail 0')).status,'completed_unverified');
+});
+
+test('changing branches suspends old ticket attribution until branch identity is resumed',async t=>{
+  const f=fixture(t),{handleHook}=await import('../src/core/hooks.js');
+  const hook=(event,extra={})=>handleHook(repository(f.root),{session_id:'branch-session',hook_event_name:event,...extra});
+  hook('UserPromptSubmit',{prompt:'Work on FRONT-81'});
+  const a=task(f.repo,{action:'list'}).tasks[0];
+  git(f.root,'switch','-c','feature/FRONT-82');
+  const edit={tool_name:'Edit',tool_input:{file_path:path.join(f.root,'timer.js')}};
+  const bash={tool_name:'Bash',tool_use_id:'test-branch',tool_input:{command:'npm test'},tool_response:{exit_code:0,stdout:'# tests 1\n# pass 1\n# fail 0'}};
+  fs.writeFileSync(path.join(f.root,'timer.js'),'export const timer=2;');hook('PostToolUse',edit);hook('PostToolUse',bash);
+  const before=task(f.repo,{action:'get',taskId:a.taskId});assert.equal(before.activityTotal,0);assert.equal(before.evidenceTotal,0);
+  assert.match(hook('UserPromptSubmit',{prompt:'Continue working'}),/FRONT-82/);
+  const b=task(f.repo,{action:'list'}).tasks.find(row=>row.ticket==='FRONT-82');
+  hook('PostToolUse',edit);hook('PostToolUse',bash);
+  git(f.root,'add','timer.js');git(f.root,'commit','-m','Fix second ticket');const head=git(f.root,'rev-parse','HEAD');
+  const current=repository(f.root),saved=task(current,{action:'save',taskId:b.taskId,expectedRevision:b.revision,update:{nextStep:'Review'}});
+  hook('PostToolUse',{tool_name:'mcp__devctx__smart_task',tool_response:saved});
+  const after=task(current,{action:'get',taskId:b.taskId});
+  assert.ok(after.activity.some(row=>row.kind==='file'&&row.item==='timer.js'));
+  assert.ok(after.activity.some(row=>row.kind==='commit'&&row.item===head));assert.equal(after.evidenceTotal,1);
+  assert.equal(task(current,{action:'get',taskId:a.taskId}).activityTotal,0);
+});
+test('task creation rolls back if native session binding cannot be saved',async t=>{
+  const {repo}=fixture(t),{handleHook}=await import('../src/core/hooks.js');
+  openStore(repo,'project',db=>db.exec("CREATE TRIGGER reject_binding BEFORE INSERT ON client_bindings BEGIN SELECT RAISE(ABORT,'binding failure'); END;"));
+  assert.throws(()=>handleHook(repo,{session_id:'broken',hook_event_name:'UserPromptSubmit',prompt:'Start FRONT-91'}),/binding failure/);
+  assert.equal(task(repo,{action:'list'}).total,0);
+  openStore(repo,'project',db=>db.exec('DROP TRIGGER reject_binding;'));
+  assert.match(handleHook(repo,{session_id:'broken',hook_event_name:'UserPromptSubmit',prompt:'Start FRONT-91'}),/FRONT-91/);
+  assert.equal(task(repo,{action:'list'}).total,1);
 });

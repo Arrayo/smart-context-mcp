@@ -1,14 +1,13 @@
 import path from 'node:path';
 import { digest, git, safeRelative } from './repository.js';
 import { openStore, now } from './database.js';
-import { inferredTicket, taskOperation } from './task.js';
-import { searchMemoryRows } from './memory.js';
+import { inferredTicket, applyTaskOperation } from './task.js';
+import { fileWarnings } from './memory.js';
 import { recordEvidence } from './verification.js';
 import { clean } from './text.js';
 import fs from 'node:fs';
 
 const keyFor=input=>digest(String(input.client||'claude')+'\0'+String(input.session_id||'')+'\0'+String(input.agent_id||''));
-const binding=(db,key)=>db.prepare('SELECT task_id FROM client_bindings WHERE client_key=?').get(key)?.task_id;
 const bind=(db,key,taskId,repo)=>db.prepare('INSERT INTO client_bindings VALUES (?,?,?,?) ON CONFLICT(client_key) DO UPDATE SET task_id=excluded.task_id,head=excluded.head,branch=excluded.branch').run(key,taskId,repo.head,repo.branch);
 const bindingRow=(db,key)=>db.prepare('SELECT * FROM client_bindings WHERE client_key=?').get(key);
 const activity=(db,taskId,kind,item)=>db.prepare('INSERT OR IGNORE INTO activity VALUES (?,?,?,?)').run(taskId,kind,item,now());
@@ -61,21 +60,25 @@ export const handleHook=(repo,input)=>{
   if(event==='UserPromptSubmit'||event==='SessionStart') {
     const explicitTicket=inferredTicket(String(input.prompt||'').slice(0,250));
     const ticket=explicitTicket||inferredTicket(repo.branch);
-    const existing=fs.existsSync(repo.stateFile)?openStore(repo,'project',db=>binding(db,key)):null;
-    let result;
-    if(ticket&&existing&&!explicitTicket&&event==='UserPromptSubmit')return null;
-    if(ticket) result=taskOperation(repo,{action:'start',ticket,goal:'Work on '+ticket});
-    else if(existing) {
-      // Do not infer a different task merely because a different prompt arrives.
-      // A new task on a shared branch must have a ticket or an explicit start call.
-      if(event==='UserPromptSubmit')return null;
-      result=taskOperation(repo,{action:'start',taskId:existing});
-    } else if(repo.branch&&!/^(main|master|develop|development|trunk)$/i.test(repo.branch)&&event==='UserPromptSubmit') {
-      result=taskOperation(repo,{action:'start',goal:'Work on branch '+repo.branch});
-    }
-    if(!result?.success)return result?.candidates?.length?'DevCtx: multiple matching tasks; choose a task ID.':null;
-    openStore(repo,'project',db=>{if(existing===result.task.taskId)saveActivity(db,repo,key,existing);bind(db,key,result.task.taskId,repo);});
-    return contextOf(result);
+    const namedBranch=repo.branch&&!/^(main|master|develop|development|trunk|HEAD)$/i.test(repo.branch);
+    if(!ticket&&!namedBranch&&!fs.existsSync(repo.stateFile))return null;
+    // Bind the client and resolve/create its task in a single transaction. If
+    // either step fails, the previous binding and task state remain unchanged.
+    return openStore(repo,'project',db=>{
+      const previous=bindingRow(db,key),existing=previous?.task_id;
+      const branchChanged=!!previous&&previous.branch!==repo.branch;
+      if(ticket&&existing&&!explicitTicket&&!branchChanged&&event==='UserPromptSubmit')return null;
+      let result;
+      if(ticket) result=applyTaskOperation(db,repo,{action:'start',ticket,goal:'Work on '+ticket});
+      else if(existing&&!branchChanged) {
+        if(event==='UserPromptSubmit')return null;
+        result=applyTaskOperation(db,repo,{action:'start',taskId:existing});
+      } else if(namedBranch) result=applyTaskOperation(db,repo,{action:'start',goal:'Work on branch '+repo.branch});
+      if(!result?.success)return result?.candidates?.length?'DevCtx: multiple matching tasks; choose a task ID.':null;
+      if(existing===result.task.taskId&&!branchChanged)saveActivity(db,repo,key,existing);
+      bind(db,key,result.task.taskId,repo);
+      return contextOf(result);
+    });
   }
   if(!fs.existsSync(repo.stateFile))return null;
   if(event==='PreToolUse') {
@@ -83,12 +86,16 @@ export const handleHook=(repo,input)=>{
     const files=filePaths(repo,input.tool_input);
     if(!files.length)return null;
     return openStore(repo,'project',db=>{
-      const hits=searchMemoryRows(db,repo,'project',{files,limit:8}).entries.filter(e=>e.recommendation==='avoid'||e.freshness==='needs_review'||e.possibleContradictions?.length||e.tags?.some(tag=>/^(pitfall|trap|gotcha|trampa)$/i.test(tag)));
-      return hits.length?hits.slice(0,2).map(e=>'DevCtx '+e.recommendation+' ['+e.key+']: '+short(e.text)).join('\n'):null;
+      const hits=fileWarnings(db,repo,files);
+      return hits.length?hits.map(e=>{
+        const qualifier=e.status==='invalidated'?' (invalidated)':e.freshness==='needs_review'?' (files changed; historical warning)':'';
+        return 'DevCtx '+e.recommendation+' ['+e.key+']'+qualifier+': '+short(e.text);
+      }).join('\n'):null;
     });
   }
   if(event==='PostToolUse'||event==='PostToolUseFailure'||event==='Stop') return openStore(repo,'project',db=>{
-    let id=binding(db,key);
+    const previous=bindingRow(db,key);
+    let id=previous?.task_id;
     if(event==='PostToolUse'&&/smart_task$/.test(input.tool_name||'')) {
       // Bind native hook sessions to explicit successful MCP starts/checkpoints.
       const response=input.tool_response;
@@ -99,9 +106,16 @@ export const handleHook=(repo,input)=>{
         if(value?.content)value=JSON.parse(value.content.find(item=>item.type==='text')?.text||'null');
       }catch{value=null;}
       const candidate=value?.success&&value.task?.taskId;
-      if(candidate&&db.prepare('SELECT 1 FROM tasks WHERE id=?').get(candidate)){bind(db,key,candidate,repo);id=candidate;}
+      if(candidate&&db.prepare('SELECT 1 FROM tasks WHERE id=?').get(candidate)){
+        // Rebinding the same task on the same branch would discard its previous
+        // HEAD before saveActivity can record commits.
+        if(candidate!==id||previous?.branch!==repo.branch) bind(db,key,candidate,repo);
+        id=candidate;
+      }
     }
-    if(!id)return null;
+    // A branch switch can happen before the next prompt. Do not attribute
+    // those edits/tests to a previously selected ticket on another branch.
+    if(!id||bindingRow(db,key)?.branch!==repo.branch)return null;
     const files=event==='PostToolUse'&&/^(Write|Edit|MultiEdit|write|edit)$/i.test(input.tool_name||'')?filePaths(repo,input.tool_input):[];
     saveActivity(db,repo,key,id,files);
     if((event==='PostToolUse'||event==='PostToolUseFailure')&&/^(Bash|bash)$/i.test(input.tool_name||'')) {

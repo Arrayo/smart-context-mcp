@@ -52,9 +52,13 @@ export const parseTestCounts = (output) => {
 };
 
 export const summarizeTestRun = (exitCode, counts) => {
-  if (exitCode !== 0 || counts.failed > 0) return {status:'failed',passed:false,verificationStatus:'failed'};
-  if (counts.executed === 0) return {status:'no_tests',passed:false,verificationStatus:'incomplete'};
-  if (!(counts.executed > 0)) return {status:'completed_unverified',passed:false,verificationStatus:'incomplete'};
+  if ((exitCode!=null&&exitCode!==0) || counts.failed > 0) return {status:'failed',passed:false,verificationStatus:'failed'};
+  const {total,executed,passed,failed}=counts;
+  if(executed===0&&!(passed>0)&&!(failed>0)) return {status:'no_tests',passed:false,verificationStatus:'incomplete'};
+  // Partial or contradictory output cannot prove a successful test run.
+  const consistent=Number.isSafeInteger(executed)&&executed>0&&Number.isSafeInteger(total)&&total>=executed&&
+    Number.isSafeInteger(passed)&&passed>=0&&Number.isSafeInteger(failed)&&failed>=0&&executed===passed+failed;
+  if (exitCode!==0||!consistent) return {status:'completed_unverified',passed:false,verificationStatus:'incomplete'};
   return {status:'passed',passed:true,verificationStatus:'passed'};
 };
 

@@ -54,7 +54,7 @@ const taskResponse=(db,repo,row,full=false)=>{
   const activityTotal=db.prepare('SELECT count(*) AS total FROM activity WHERE task_id=?').get(row.id).total;
   return {success:true,task,git:capture(repo),activity,activityTotal,activityTruncated:activityTotal>activity.length,recentEvidence:evidence.evidence,evidenceTotal:evidence.total};
 };
-export const taskOperation=(repo,args)=>openStore(repo,'project',db=>{
+export const applyTaskOperation=(db,repo,args)=>{
   const {action,taskId,expectedRevision,offset=0,limit=15}=args;
   if(action==='list') {
     const selected=rows(db).filter(row=>(!args.status||stateOf(row).status===args.status)&&(!args.goal||[...words(args.goal)].some(w=>words(row.goal).has(w))));
@@ -108,4 +108,5 @@ export const taskOperation=(repo,args)=>openStore(repo,'project',db=>{
   db.prepare('UPDATE tasks SET goal=?,state=?,revision=revision+1,updated=? WHERE id=?').run(state.goal||row.goal,json(state),now(),row.id);
   const knowledgeChanges=(args.update?.lessons||[]).map(lesson=>applyMemoryOperation(db,repo,{...lesson,action:'save'},'project'));
   return {...taskResponse(db,repo,get(db,row.id),false),persisted:true,...(knowledgeChanges.length?{knowledgeChanges}:{}),...(action==='close'?{closedSession:true}:{})};
-});
+};
+export const taskOperation=(repo,args)=>openStore(repo,'project',db=>applyTaskOperation(db,repo,args));

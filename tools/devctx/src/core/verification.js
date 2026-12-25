@@ -17,7 +17,7 @@ export const evidenceView=(row,repo,current)=>{
 export const listEvidence=(db,repo,{taskId,offset=0,limit=8}={})=>{
   const filter=taskId?' WHERE task_id=?':'', params=taskId?[taskId]:[];
   const total=db.prepare('SELECT count(*) AS total FROM evidence'+filter).get(...params).total;
-  const rows=db.prepare('SELECT * FROM evidence'+filter+' ORDER BY created DESC,id LIMIT ? OFFSET ?').all(...params,limit,offset);
+  const rows=db.prepare('SELECT * FROM evidence'+filter+' ORDER BY created DESC,rowid DESC LIMIT ? OFFSET ?').all(...params,limit,offset);
   const current=rows.length?snapshotWorkingTree(repo.root):null;
   return {evidence:rows.map(row=>evidenceView(row,repo,current)),total,nextOffset:offset+limit<total?offset+limit:null};
 };
@@ -26,8 +26,8 @@ export const recordEvidence=(db,repo,taskId,args,{observed=false}={})=>{
   if(!Number.isInteger(args.exitCode)&&!observed) throw new Error('Test exit code is required.');
   const counts=args.output?parseTestCounts(args.output):args.counts||{executed:null,passed:null,failed:null,total:null};
   if(args.counts&&args.output) throw new Error('Provide either output or counts, not both.');
-  if(counts.executed!=null && counts.executed!==counts.passed+counts.failed) throw new Error('Test counts are inconsistent.');
-  const status=args.exitCode==null?(counts.failed>0?'failed':counts.executed===0?'no_tests':'completed_unverified'):summarizeTestRun(args.exitCode,counts).status;
+  if(args.counts&&(counts.executed>counts.total||counts.executed!==counts.passed+counts.failed)) throw new Error('Test counts are inconsistent.');
+  const status=summarizeTestRun(args.exitCode,counts).status;
   const snapshot=snapshotWorkingTree(repo.root);
   const commit=args.commit||repo.head;
   const body={command:clean(args.command),exitCode:args.exitCode??null,counts,status,commit,branch:repo.branch,

@@ -34,7 +34,7 @@ Shared/default branches require a ticket or explicit task ID. Prose similarity i
 
 ## Automatic hooks
 
-`smart-context-init --target . --clients claude` installs non-blocking Claude Code hooks including task resume, edit warnings, file/commit observation and recognized native test results. The hook never forces an MCP call or changes tool permissions. It receives only client-reported events. Test commands without an explicit exit code are marked incomplete, not proven passed.
+`smart-context-init --target . --clients claude` installs non-blocking Claude Code hooks including task resume, edit warnings, file/commit observation and recognized native test results. The hook never forces an MCP call or changes tool permissions. It receives only client-reported events. Test commands without an explicit exit code are marked incomplete, not proven passed. Changing branches pauses automatic attribution to the previous ticket until the new task is identified. Known failed approaches and explicit traps take precedence over newer ordinary notes.
 
 Codex, Cursor and Qwen receive the MCP configuration and lightweight instructions; universal native-event interception is **not** possible through MCP alone. Other clients can use the standard MCP server with environment variable `DEVCTX_PROJECT_ROOT`. Manual checkpointing and test registration remain available. No automatic extraction of semantic decisions from private chat transcripts. The hook cannot guarantee capture of arbitrary shell edits, unusual test commands, external executions or events not delivered by the client.
 
@@ -42,7 +42,7 @@ Codex, Cursor and Qwen receive the MCP configuration and lightweight instruction
 
 ## Storage and migration
 
-One SQLite memory database per Git repository, stored under its **Git common directory** at `devctx/memory-2.8.sqlite`. Linked worktrees share it. Non-Git directories use `.devctx/memory-2.8.sqlite`. Keep the database local and private.
+One SQLite memory database per Git repository, stored under its **Git common directory** at `devctx/memory-2.8.sqlite`. Linked worktrees share it. Concurrent startup uses bounded SQLite lock retries before the transaction begins; stale revisions are rejected and writes are never replayed. Non-Git directories use `.devctx/memory-2.8.sqlite`. Keep the database local and private.
 
 The first use imports existing 2.7 task snapshots, explicit knowledge, revisions, aliases and available test evidence from legacy state files in existing worktrees; sources are untouched. Routine checkpoint-derived lessons stay in the legacy database instead of being promoted as new durable facts. Conflicts preserve separate records. The old database remains available for rollback; 2.7 and 2.8 do not synchronize their subsequent writes.
 
