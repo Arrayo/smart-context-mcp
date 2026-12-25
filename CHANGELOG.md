@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.8.0 — Memory-first
+
+- Three tools: task, memory, review; verification integrated into tasks.
+- Stable ticket/branch identity, shared worktree storage, non-destructive migration and reset, revision-safe checkpoints, explicit questions and blocker replacement.
+- Unified knowledge with failure outcomes, possible contradictions and scoped recall.
+- Non-blocking Claude hooks for ticket resume, file warnings and observed activity.
+- Legacy tool surface removed; experimental navigation available separately.
+
+
 All notable changes to this project will be documented in this file.
 
 ## [2.7.0] - 2026-12-23

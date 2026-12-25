@@ -1,0 +1,322 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { repository } from '../src/core/repository.js';
+import { taskOperation as task } from '../src/core/task.js';
+import { memoryOperation as memory } from '../src/core/memory.js';
+import { hashProjectPath } from '../src/global-memory/scrub.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { fileURLToPath } from 'node:url';
+
+const packageRoot=fileURLToPath(new URL('../',import.meta.url));
+const git=(cwd,...args)=>execFileSync('git',args,{cwd,stdio:'pipe',encoding:'utf8'}).trim();
+const fixture=t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'devctx-28-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const root=path.join(dir,'repo');fs.mkdirSync(root);
+  git(root,'init','-b','main');git(root,'config','user.email','test@example.invalid');git(root,'config','user.name','Test');
+  fs.writeFileSync(path.join(root,'.gitignore'),'.devctx/\n');
+  fs.writeFileSync(path.join(root,'timer.js'),'export const timer = 1;\n');
+  git(root,'add','.');git(root,'commit','-m','initial');
+  return {dir,root,repo:repository(root)};
+};
+let serial=0;
+const start=(repo,goal,ticket)=>task(repo,{action:'start',goal,ticket:ticket||(!repo.branch||repo.branch==='main'?'TST-'+(++serial):undefined)}).task;
+const save=(repo,t,update)=>{task(repo,{action:'save',taskId:t.taskId,expectedRevision:t.revision,update});return task(repo,{action:'get',taskId:t.taskId}).task;};
+const learn=(repo,key,text,extra={})=>memory(repo,{action:'save',key,text,outcome:'worked',evidence:'Observed on a real test fixture.',files:['timer.js'],...extra});
+const get=(repo,key)=>memory(repo,{action:'get',key});
+const worktree=({dir,root},name='feature')=>{
+  const target=path.join(dir,name);git(root,'worktree','add','-b',name,target);return target;
+};
+
+test('resume A after B by stable ticket on main',t=>{
+  const {repo}=fixture(t);
+  const a=save(repo,start(repo,'Fix flaky timers'),{nextStep:'Check fake clock',decisions:['Use fake clock']});
+  const b=save(repo,start(repo,'Build login'),{nextStep:'Add button',files:['timer.js']});
+  assert.notEqual(a.taskId,b.taskId);
+  const resumed=task(repo,{action:'start',ticket:a.ticket});
+  assert.equal(resumed.resumed,true);assert.equal(resumed.task.taskId,a.taskId);assert.equal(resumed.task.nextStep,'Check fake clock');
+  assert.deepEqual(task(repo,{action:'get',taskId:a.taskId}).task.files,[]);
+});
+test('resume translated goal by ticket, with unchanged stable identity',t=>{
+  const {repo}=fixture(t);const original=save(repo,start(repo,'Fix flaky timers','APP-7'),{nextStep:'Check fake clock'});
+  const resumed=task(repo,{action:'start',goal:'Arreglar temporizadores intermitentes APP-7'});
+  assert.equal(resumed.task.taskId,original.taskId);assert.equal(resumed.task.nextStep,'Check fake clock');
+});
+test('feature branch identifies task across different prompts',t=>{
+  const f=fixture(t), branch=worktree(f,'fix-timer');
+  const repo=repository(branch), a=save(repo,start(repo,'Investigate crash'),{nextStep:'Try second approach'});
+  const b=task(repo,{action:'start',goal:'Continuar con la corrección'});assert.equal(b.task.taskId,a.taskId);
+});
+test('worktrees share tasks and memory while fingerprints use the current worktree',t=>{
+  const f=fixture(t); const original=save(f.repo,start(f.repo,'Fix timer','APP-9'),{nextStep:'Run tests'});
+  learn(f.repo,'timer-fix','Use fake timers for flaky clock specs.');
+  const other=worktree(f,'feature-APP-9');const repo=repository(other);
+  assert.equal(repo.stateFile,f.repo.stateFile);
+  assert.equal(task(repo,{action:'start',ticket:'APP-9'}).task.taskId,original.taskId);
+  assert.equal(get(repo,'timer-fix').entry.freshness,'unchanged_files');
+  fs.writeFileSync(path.join(other,'timer.js'),'changed');
+  assert.equal(get(repo,'timer-fix').entry.freshness,'needs_review');
+  assert.equal(get(f.repo,'timer-fix').entry.freshness,'unchanged_files');
+});
+test('reset archives task without deleting memory or evidence',t=>{
+  const {repo}=fixture(t);
+  const a=start(repo,'A task');
+  learn(repo,'timers','Use fake timers.');
+  const proof=task(repo,{action:'record_test',taskId:a.taskId,test:{command:'node --test',exitCode:0,counts:{total:1,executed:1,passed:1,failed:0}}});
+  task(repo,{action:'reset',taskId:a.taskId,expectedRevision:a.revision});
+  assert.equal(get(repo,'timers').entry.text,'Use fake timers.');
+  const recovered=task(repo,{action:'get',taskId:a.taskId});
+  assert.equal(recovered.task.status,'archived');assert.equal(recovered.recentEvidence[0].id,proof.evidence.id);
+});
+test('one-item checkpoints are persisted and empty arrays resolve questions and blockers',t=>{
+  const {repo}=fixture(t);
+  let a=start(repo,'Fix clock');a=save(repo,a,{questions:['Which runner?'],blockers:['Need QA'],decisions:['Use fake timers']});
+  a=save(repo,a,{questions:[],blockers:[]});assert.deepEqual(a.questions,[]);assert.deepEqual(a.blockers,[]);
+  a=save(repo,a,{nextStep:'Only one item'});assert.equal(a.nextStep,'Only one item');assert.deepEqual(a.decisions,['Use fake timers']);
+  assert.equal(memory(repo,{action:'list'}).total,0);
+});
+test('checkpoint rejects implicit and stale writes across windows',t=>{
+  const {repo}=fixture(t);const a=start(repo,'A task');
+  start(repo,'B task');
+  assert.throws(()=>task(repo,{action:'save',expectedRevision:1,update:{nextStep:'wrong'}}),/taskId/);
+  const saved=save(repo,a,{nextStep:'right'});
+  assert.throws(()=>save(repo,a,{nextStep:'stale'}),/Revision|revision/);
+  assert.equal(task(repo,{action:'get',taskId:saved.taskId}).task.nextStep,'right');
+});
+test('no silent truncation for long lessons or 20 decisions',t=>{
+  const {repo}=fixture(t);const decisions=Array.from({length:20},(_,i)=>'Decision '+i);
+  const a=save(repo,start(repo,'Task'),{decisions});assert.equal(a.decisions.length,20);
+  const text='Use timer. '.repeat(400);
+  learn(repo,'long',text);
+  assert.equal(get(repo,'long').entry.text,text);
+});
+test('memory supports exact duplicates, idempotency, revision, invalidation and deletion',t=>{
+  const {repo}=fixture(t);
+  const first=learn(repo,'timer-a','Use fake timers.');
+  assert.equal(learn(repo,'timer-a','Use fake timers.').unchanged,true);
+  assert.equal(learn(repo,'timer-b','Use fake timers.').duplicateOf,first.key);
+  assert.throws(()=>learn(repo,'timer-a','Use manual clock instead.'),/Revision/);
+  learn(repo,'timer-b','Use manual clock instead.',{expectedRevision:1});
+  assert.equal(get(repo,'timer-a').entry.revision,2);assert.equal(get(repo,'timer-b').history.length,1);
+  memory(repo,{action:'invalidate',key:'timer-a',expectedRevision:2,evidence:'Obsolete API'});
+  assert.equal(get(repo,'timer-b').entry.recommendation,'avoid');
+  memory(repo,{action:'delete',key:'timer-b',expectedRevision:3,evidence:'No longer needed'});
+  assert.equal(get(repo,'timer-a').entry.text,'');
+  assert.equal(get(repo,'timer-a').history.length,0);
+});
+test('failed and contradictory lessons are not silently recommended as successes',t=>{
+  const {repo}=fixture(t);
+  learn(repo,'timer-use','Use fake timers with flaky clock specs.',{symbols:['useTimer']});
+  const second=learn(repo,'timer-no','Do not use fake timers with flaky clock specs.',{outcome:'failed',symbols:['useTimer']});
+  assert.ok(second.possibleRelated.some(r=>r.possibleContradiction));
+  const result=memory(repo,{action:'search',query:'flaky timers'});
+  assert.equal(result.entries.find(e=>e.key==='timer-use').recommendation,'recheck');
+  assert.equal(result.entries.find(e=>e.key==='timer-no').recommendation,'avoid');
+});
+test('recall supports technical bilingual query and exact file/symbol, avoids unrelated notes',t=>{
+  const {repo}=fixture(t);
+  learn(repo,'timer','Use fake timers for intermittent clock failures.',{symbols:['useClock']});
+  learn(repo,'invoice','Format invoice date in UTC.',{files:[]});
+  assert.deepEqual(memory(repo,{action:'search',query:'temporizadores intermitentes'}).entries.map(x=>x.key),['timer']);
+  assert.deepEqual(memory(repo,{action:'search',symbols:['useClock']}).entries.map(x=>x.key),['timer']);
+  assert.deepEqual(memory(repo,{action:'search',files:['timer.js']}).entries.map(x=>x.key),['timer']);
+  assert.equal(memory(repo,{action:'search',query:'kubernetes pod'}).total,0);
+});
+test('global opt-in; dedup and update global notes, project scope isolation',t=>{
+  const f=fixture(t);const repo={...f.repo,globalFile:path.join(f.dir,'global.sqlite'),globalLegacy:path.join(f.dir,'missing.db')};
+  assert.throws(()=>memory(repo,{action:'list',scope:'global'}),/disabled/);
+  repo.globalEnabled=true;
+  const args={scope:'global',files:[]};
+  learn(repo,'global-a','Use fake timers.',args);
+  assert.equal(learn(repo,'global-b','Use fake timers.',args).duplicateOf,'global-a');
+  learn(repo,'global-a','Use real clock only.',{...args,expectedRevision:1});
+  assert.equal(memory(repo,{action:'search',scope:'global',query:'clock'}).total,1);
+  assert.equal(memory(repo,{action:'list'}).total,0);
+});
+test('external evidence cannot claim verified run; detects stale snapshot, zero tests and failures',t=>{
+  const f=fixture(t),a=start(f.repo,'Test');
+  const record=(exitCode,output)=>task(f.repo,{action:'record_test',taskId:a.taskId,test:{command:'node --test',exitCode,output}}).evidence;
+  const passed=record(0,'# tests 3\n# pass 3\n# fail 0');assert.equal(passed.status,'passed');assert.equal(passed.verification,'declared_not_observed');
+  assert.equal(record(0,'no tests found').status,'no_tests');assert.equal(record(0,'ok').status,'completed_unverified');
+  assert.equal(record(1,'# tests 1\n# pass 0\n# fail 1').status,'failed');
+  fs.writeFileSync(path.join(f.root,'timer.js'),'changed');
+  assert.equal(task(f.repo,{action:'evidence',taskId:a.taskId}).evidence.find(e=>e.id===passed.id).freshness,'stale');
+});
+test('memory rejects outside paths and symlink traversal',t=>{
+  const f=fixture(t);fs.symlinkSync(f.dir,path.join(f.root,'escape'));
+  assert.throws(()=>learn(f.repo,'unsafe','Test',{files:['../x']}),/outside/);
+  assert.throws(()=>learn(f.repo,'unsafe','Test',{files:['escape/x']}),/outside/);
+});
+test('migrates 2.7 tasks, explicit knowledge, revisions, aliases, evidence and scoped global memory without changing originals',t=>{
+  const f=fixture(t),legacyDir=path.join(f.root,'.devctx');fs.mkdirSync(legacyDir);
+  const legacy=path.join(legacyDir,'state.sqlite'),db=new DatabaseSync(legacy);
+  db.exec(`CREATE TABLE sessions(session_id,task_id,goal,status,next_step,branch_name,snapshot_json,unresolved_questions_json,blockers_json,created_at,updated_at);
+  CREATE TABLE project_knowledge(key,kind,text,outcome,status,evidence,files_json,fingerprints_json,revision,recorded_at,updated_at);
+  CREATE TABLE project_knowledge_revisions(knowledge_key,revision,snapshot_json);
+  CREATE TABLE project_knowledge_aliases(alias_key,canonical_key);
+  CREATE TABLE project_test_evidence(key,latest_json,previous_json);`);
+  const date='2023-01-01T00:00:00.000Z';
+  db.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('session-1','task-1','Old task','in_progress','Next exact step','main',JSON.stringify({decisions:['one','two']}),'["question"]','[]',date,date);
+  db.prepare('INSERT INTO project_knowledge VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('old-memory','reported_knowledge','Use fake timers','worked','active','evidence','[]','{}',2,date,date);
+  db.prepare('INSERT INTO project_knowledge VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('noise','reported_completed','Waiting for QA','unverified','active','','[]','{}',1,date,date);
+  db.prepare('INSERT INTO project_knowledge_revisions VALUES (?,?,?)').run('old-memory',1,JSON.stringify({text:'Previous wording',outcome:'partial',files_json:'[]'}));
+  db.prepare('INSERT INTO project_knowledge_aliases VALUES (?,?)').run('old-alias','old-memory');
+  db.prepare('INSERT INTO project_test_evidence VALUES (?,?,?)').run('old-test',JSON.stringify({status:'passed',command:'npm test',recordedAt:date}),null);
+  db.close();
+  const original=fs.readFileSync(legacy);
+  const globalLegacy=path.join(f.dir,'global.db'), global=new DatabaseSync(globalLegacy);
+  global.exec('CREATE TABLE entries(id,content,tags,project_hash,created_at,updated_at)');
+  const insert=global.prepare('INSERT INTO entries VALUES (?,?,?,?,?,?)');
+  insert.run(1,'Specific to this repo','[]',hashProjectPath(f.root),1,1);
+  insert.run(2,'Private other repo','[]','other',1,1);
+  insert.run(3,'Global general pattern','[]',null,1,1);global.close();
+  const repo={...f.repo,globalEnabled:true,globalLegacy,globalFile:path.join(f.dir,'global-new.sqlite')};
+  assert.equal(task(repo,{action:'start',taskId:'task-1'}).task.nextStep,'Next exact step');
+  assert.deepEqual(task(repo,{action:'get',taskId:'task-1'}).task.questions,['question']);
+  assert.equal(get(repo,'old-alias').entry.revision,2);
+  assert.equal(get(repo,'old-memory').history[0].text,'Previous wording');
+  assert.equal(memory(repo,{action:'list'}).total,2);
+  assert.equal(memory(repo,{action:'list',scope:'global'}).total,1);
+  assert.equal(get(repo,'noise').success,false);
+  assert.deepEqual(fs.readFileSync(legacy),original);
+  assert.equal(task(repo,{action:'list'}).total,1);
+});
+test('MCP server exposes exactly three tools and performs real stdio roundtrip',async t=>{
+  const f=fixture(t);
+  const transport=new StdioClientTransport({command:process.execPath,args:[path.join(packageRoot,'scripts/devctx-server.js')],cwd:f.root,env:{...process.env,DEVCTX_PROJECT_ROOT:f.root},stderr:'pipe'});
+  const client=new Client({name:'core-test',version:'1'});
+  t.after(async()=>client.close());
+  await client.connect(transport);
+  assert.deepEqual((await client.listTools()).tools.map(x=>x.name).sort(),['smart_memory','smart_review','smart_task']);
+  const call=async(name,args)=>{const r=await client.callTool({name,arguments:args});return {result:JSON.parse(r.content[0].text),error:r.isError};};
+  const a=(await call('smart_task',{action:'start',goal:'Fix timer',ticket:'APP-1'})).result.task;
+  assert.ok(a.taskId);
+  const saved=await call('smart_task',{action:'save',taskId:a.taskId,expectedRevision:a.revision,update:{nextStep:'Run tests'}});
+  assert.equal(saved.result.task.nextStep,'Run tests');
+  const invalid=await call('smart_task',{action:'get',taskId:a.taskId,goal:'ignored'});
+  assert.equal(invalid.error,true);
+  const review=await call('smart_review',{taskId:a.taskId});
+  assert.equal(review.result.summary.filesChanged,0);
+  assert.equal(review.result.summary.filesAnalyzed,0);
+  assert.match(review.result.hints.join(' '),/no code was reviewed/i);
+});
+
+test('no-ticket prompts do not accidentally select a different task on main',t=>{
+  const {repo}=fixture(t);const original=save(repo,start(repo,'Fix flaky timers'),{nextStep:'Continue timer test'});
+  assert.throws(()=>task(repo,{action:'start',goal:'Arreglar temporizadores intermitentes'}),/ticket/);
+  const resumed=task(repo,{action:'start',goal:'Arreglar temporizadores intermitentes',ticket:original.ticket});
+  assert.equal(resumed.task.taskId,original.taskId);assert.equal(resumed.task.nextStep,'Continue timer test');
+});
+test('hook restores ticket, warns only for relevant file, tracks edit/commit/test without blocking',async t=>{
+  const f=fixture(t);
+  const {handleHook}=await import('../src/core/hooks.js');
+  const event=(name,extra={},repo=repository(f.root))=>handleHook(repo,{session_id:'window-a',hook_event_name:name,...extra});
+  const initial=event('UserPromptSubmit',{prompt:'Sigo con FRONT-1550'});
+  assert.match(initial,/FRONT-1550/);
+  const a=task(f.repo,{action:'list'}).tasks[0];
+  const saved=save(f.repo,a,{nextStep:'Try real clock',waitingFor:'QA',questions:['Which test?']});
+  learn(f.repo,'bad-timers','Fake timers deadlock network requests.',{outcome:'failed'});
+  fs.writeFileSync(path.join(f.root,'other.js'),'other');
+  const warning=event('PreToolUse',{tool_name:'Edit',tool_input:{file_path:path.join(f.root,'timer.js')}});
+  assert.match(warning,/avoid.*bad-timers/);
+  assert.equal(event('PreToolUse',{tool_name:'Edit',tool_input:{file_path:path.join(f.root,'other.js')}}),null);
+  fs.writeFileSync(path.join(f.root,'timer.js'),'export const timer=2;');
+  event('PostToolUse',{tool_name:'Edit',tool_input:{file_path:path.join(f.root,'timer.js')}});
+  git(f.root,'add','timer.js');git(f.root,'commit','-m','Fix timer');
+  const head=git(f.root,'rev-parse','HEAD');
+  const testEvent={tool_name:'Bash',tool_use_id:'test-1',tool_input:{command:'npm test'},tool_response:{exit_code:0,stdout:'# tests 1\n# pass 1\n# fail 0'}};
+  assert.equal(event('PostToolUse',testEvent),null);
+  event('PostToolUse',testEvent);
+  event('Stop');
+  const result=task(repository(f.root),{action:'get',taskId:saved.taskId});
+  assert.ok(result.activity.some(a=>a.kind==='file'&&a.item==='timer.js'));
+  assert.ok(result.activity.some(a=>a.kind==='commit'&&a.item===head));
+  assert.equal(result.evidenceTotal,1);assert.equal(result.recentEvidence[0].verification,'client_reported_execution');
+  const other=worktree(f,'front-1550');
+  const resumed=handleHook(repository(other),{session_id:'window-b',hook_event_name:'UserPromptSubmit',prompt:'Continue FRONT-1550'});
+  assert.match(resumed,/Try real clock/);assert.match(resumed,/Waiting for: QA/);assert.match(resumed,/Last test: npm test/);
+  assert.equal(event('PostToolUse',{tool_name:'Bash',tool_use_id:'compound',tool_input:{command:'npm test && git status'},tool_response:{exit_code:0}}),null);
+  assert.equal(task(repository(f.root),{action:'get',taskId:saved.taskId}).evidenceTotal,1);
+});
+test('hook does not assign another ticket’s commit to previously bound ticket',async t=>{
+  const f=fixture(t);const {handleHook}=await import('../src/core/hooks.js');
+  const hook=(session,event,extra={})=>handleHook(repository(f.root),{session_id:session,hook_event_name:event,...extra});
+  hook('same','UserPromptSubmit',{prompt:'FRONT-10'});
+  const a=task(f.repo,{action:'list'}).tasks[0];
+  hook('same','UserPromptSubmit',{prompt:'FRONT-11'});
+  fs.writeFileSync(path.join(f.root,'timer.js'),'changed');git(f.root,'add','timer.js');git(f.root,'commit','-m','B work');
+  hook('same','Stop');
+  hook('same','UserPromptSubmit',{prompt:'FRONT-10'});
+  hook('same','Stop');
+  assert.equal(task(repository(f.root),{action:'get',taskId:a.taskId}).activityTotal,0);
+});
+test('hook CLI never blocks on malformed input and init preserves foreign hooks',t=>{
+  const f=fixture(t);
+  const script=path.join(packageRoot,'scripts','init-clients.js'),hook=path.join(packageRoot,'scripts','claude-hook.js');
+  fs.mkdirSync(path.join(f.root,'.claude'));fs.writeFileSync(path.join(f.root,'.claude','settings.json'),JSON.stringify({hooks:{Stop:[{hooks:[{type:'command',command:'my-own-hook'}]}]}}));
+  fs.writeFileSync(path.join(f.root,'CLAUDE.md'),'My instructions\n<!-- devctx:start -->\nold smart_turn\n<!-- devctx:end -->\nother');
+  execFileSync(process.execPath,[script,'--target',f.root,'--clients','claude']);
+  const settings=JSON.parse(fs.readFileSync(path.join(f.root,'.claude','settings.json'),'utf8'));
+  assert.ok(settings.hooks.Stop.some(g=>g.hooks.some(h=>h.command==='my-own-hook')));
+  assert.ok(settings.hooks.PreToolUse.some(g=>g.hooks.some(h=>h.command.includes('claude-hook.js'))));
+  assert.match(fs.readFileSync(path.join(f.root,'CLAUDE.md'),'utf8'),/My instructions[\s\S]*smart_task[\s\S]*other/);
+  assert.doesNotMatch(fs.readFileSync(path.join(f.root,'CLAUDE.md'),'utf8'),/smart_turn/);
+  execFileSync(process.execPath,[script,'--target',f.root,'--clients','claude','--check']);
+  assert.equal(execFileSync(process.execPath,[hook],{input:'bad',encoding:'utf8'}),'');
+  const context=JSON.parse(execFileSync(process.execPath,[hook],{input:JSON.stringify({cwd:f.root,session_id:'x',hook_event_name:'UserPromptSubmit',prompt:'FRONT-5'}),encoding:'utf8'}));
+  assert.match(context.hookSpecificOutput.additionalContext,/FRONT-5/);assert.equal(context.decision,undefined);
+});
+test('independent stdio server processes cannot overwrite concurrent changes',async t=>{
+  const f=fixture(t);
+  const clients=await Promise.all([0,1].map(async i=>{
+    const transport=new StdioClientTransport({command:process.execPath,args:[path.join(packageRoot,'scripts/devctx-server.js')],cwd:f.root,env:{...process.env,DEVCTX_PROJECT_ROOT:f.root},stderr:'pipe'});
+    const client=new Client({name:'concurrent-'+i,version:'1'});t.after(()=>client.close());await client.connect(transport);return client;
+  }));
+  const call=async(client,name,args)=>{const r=await client.callTool({name,arguments:args});return {body:JSON.parse(r.content[0].text),error:!!r.isError};};
+  const creates=await Promise.all(clients.map(client=>call(client,'smart_task',{action:'start',ticket:'FRONT-2',goal:'Concurrent ticket'})));
+  assert.equal(creates[0].body.task.taskId,creates[1].body.task.taskId);
+  const first=creates[0].body.task;
+  const results=await Promise.all(clients.map((client,i)=>call(client,'smart_task',{action:'save',taskId:first.taskId,expectedRevision:1,update:{nextStep:'change '+i}})));
+  assert.equal(results.filter(r=>!r.error).length,1);assert.equal(results.filter(r=>r.error).length,1);
+});
+
+test('close session keeps open items; explicit completion requires resolution; preview reports its limit',t=>{
+  const {repo}=fixture(t);const original=start(repo,'Close task');
+  const pending=save(repo,original,{questions:['Still open'],waitingFor:'QA',nextStep:'A'.repeat(650)});
+  const closed=task(repo,{action:'close',taskId:pending.taskId,expectedRevision:pending.revision});
+  assert.equal(closed.closedSession,true);assert.equal(closed.task.status,'open');assert.deepEqual(closed.previewFields,['nextStep']);
+  const full=task(repo,{action:'get',taskId:pending.taskId}).task;
+  assert.equal(full.nextStep.length,650);assert.deepEqual(full.questions,['Still open']);
+  assert.throws(()=>task(repo,{action:'close',taskId:full.taskId,expectedRevision:full.revision,update:{status:'completed'}}),/Resolve open/);
+  const completed=task(repo,{action:'close',taskId:full.taskId,expectedRevision:full.revision,update:{status:'completed',questions:[],waitingFor:'',nextStep:''}});
+  assert.equal(completed.task.status,'completed');
+});
+test('same text saved under alias preserves new evidence and duplicate status',t=>{
+  const {repo}=fixture(t);learn(repo,'original','Use fake timers.');
+  const result=learn(repo,'alias','Use fake timers.',{evidence:'Second independent observation.'});
+  assert.equal(result.duplicateOf,'original');
+  assert.equal(get(repo,'alias').aliasDetails.evidence,'Second independent observation.');
+});
+test('review reports potential affected callers/tests beyond raw diff and attaches evidence',async t=>{
+  const f=fixture(t);
+  fs.mkdirSync(path.join(f.root,'src'));fs.writeFileSync(path.join(f.root,'src','service.js'),'export const price = () => 1;\n');
+  fs.writeFileSync(path.join(f.root,'src','consumer.js'),'import { price } from "./service.js";\nexport const value = price();\n');
+  fs.writeFileSync(path.join(f.root,'src','service.test.js'),'import { price } from "./service.js";\nconsole.log(price());\n');
+  git(f.root,'add','.');git(f.root,'commit','-m','Add callers');
+  fs.writeFileSync(path.join(f.root,'src','service.js'),'export const price = () => 2;\n');
+  const a=start(repository(f.root),'Review','APP-200');
+  task(repository(f.root),{action:'record_test',taskId:a.taskId,test:{command:'npm test',exitCode:0,counts:{total:1,executed:1,passed:1,failed:0}}});
+  const transport=new StdioClientTransport({command:process.execPath,args:[path.join(packageRoot,'scripts/devctx-server.js')],cwd:f.root,env:{...process.env,DEVCTX_PROJECT_ROOT:f.root},stderr:'pipe'});
+  const client=new Client({name:'review-test',version:'1'});t.after(()=>client.close());await client.connect(transport);
+  const response=await client.callTool({name:'smart_review',arguments:{taskId:a.taskId}});
+  const body=JSON.parse(response.content[0].text);
+  assert.equal(body.reviewPerformed,true);assert.equal(body.summary.filesAnalyzed,1);
+  assert.match(JSON.stringify(body.files),/consumer\.js/);assert.match(JSON.stringify(body.files),/service\.test\.js/);
+  assert.equal(body.verification.evidence[0].verification,'declared_not_observed');
+});
