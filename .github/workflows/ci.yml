@@ -21,6 +21,15 @@ jobs:
           cache: npm
           cache-dependency-path: tools/devctx/package-lock.json
       - run: npm ci
+      - name: Core acceptance before optional navigation setup
+        run: npm run test:core
+      - name: Install system ripgrep for optional navigation tests
+        run: |
+          if ! command -v rg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ripgrep
+          fi
+          rg --version
       - run: npm test
       - name: Lint
         if: matrix.node-version == 22
@@ -31,7 +40,6 @@ jobs:
       - name: Core acceptance and packed artifact
         if: matrix.node-version == 22
         run: |
-          npm run test:core
           npm pack --dry-run
       - name: Optional navigation retrieval quality
         if: matrix.node-version == 22
