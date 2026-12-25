@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
-import { rgPath } from '@vscode/ripgrep';
 import { buildMetrics, persistMetrics } from '../metrics.js';
 import { loadIndexForQuery, queryIndex, queryRelated, getGraphCoverage } from '../index.js';
 import { ensureIndexReady } from '../index-manager.js';
@@ -339,7 +338,7 @@ const cachedRange = (content, startLine, endLine, fullPath, mtime) => {
 
 export const grepSymbolInFile = async (absPath, symbol) => {
   try {
-    const { stdout } = await execFile(rgPath, [
+    const { stdout } = await execFile('rg', [
       '--line-number', '--no-heading', '--fixed-strings', '--max-count', '5',
       symbol, absPath,
     ], { timeout: 3000 });
@@ -367,7 +366,7 @@ export const grepMultipleSymbolsInFile = async (absPath, symbols) => {
     }
     args.push(absPath);
 
-    const { stdout } = await execFile(rgPath, args, { timeout: 3000 });
+    const { stdout } = await execFile('rg', args, { timeout: 3000 });
     const result = {};
     for (const sym of symbols) result[sym] = [];
 

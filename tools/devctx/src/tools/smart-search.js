@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
-import { rgPath } from '@vscode/ripgrep';
 import { buildMetrics, persistMetrics } from '../metrics.js';
 import { loadIndexForQuery, queryIndex, queryRelated } from '../index.js';
 import { countTokens } from '../tokenCounter.js';
@@ -204,7 +203,7 @@ const buildRgBaseArgs = () => {
 const runRg = async (root, pattern, extraArgs = []) => {
   const args = [...buildRgBaseArgs(), ...extraArgs, '--', pattern, '.'];
   try {
-    const { stdout } = await execFile(rgPath, args, {
+    const { stdout } = await execFile('rg', args, {
       cwd: root,
       maxBuffer: 1024 * 1024 * 10,
       timeout: 15000,
@@ -1029,7 +1028,7 @@ const visibleIndex = async (index, indexRoot, root, kinds, verifySemantic = fals
   const baseArgs = buildRgBaseArgs();
   const globs = baseArgs.flatMap((arg, i) => arg === '--glob' ? ['--glob', baseArgs[i + 1]] : []);
   try {
-    const { stdout } = await execFile(rgPath, ['--files', '--null', ...globs, '.'], {
+    const { stdout } = await execFile('rg', ['--files', '--null', ...globs, '.'], {
       cwd: root, maxBuffer: 16 * 1024 * 1024, timeout: 5000,
     });
     const files = Object.create(null);

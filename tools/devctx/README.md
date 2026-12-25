@@ -57,7 +57,7 @@ Memory does not expire merely because it is old. Exact duplicates alias to an ex
 
 ## Optional navigation (experimental)
 
-Run `smart-context-navigation` as a separate MCP server if the agent needs the legacy read-only search/context/symbol navigation module. It is not started or advertised by the main MCP. It may build an index on demand. Retention of this module is subject to measurable value versus native search. It cannot rename or edit files through its public API.
+Run `smart-context-navigation` as a separate MCP server if the agent needs the legacy read-only search/context/symbol navigation module. It is not started or advertised by the main MCP. It requires ripgrep (`rg`) on PATH and may build an index on demand. The core does not require ripgrep or download it during installation. Retention of this module is subject to measurable value versus native search. It cannot rename or edit files through its public API.
 
 ## Validation
 

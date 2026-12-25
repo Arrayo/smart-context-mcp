@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { repository } from '../src/core/repository.js';
 import { taskOperation as task } from '../src/core/task.js';
@@ -340,4 +340,19 @@ test('legacy state under configured app root migrates with repository-relative f
   const repo=repository(app);
   assert.deepEqual(get(repo,'app-memory').entry.files,['apps/web/timer.js']);
   assert.deepEqual(get(repository(f.root),'app-memory').entry.files,['apps/web/timer.js']);
+});
+
+
+test('optional navigation reports missing ripgrep without making it a core installation dependency', t=>{
+  const {root}=fixture(t);
+  const empty=path.join(root,'empty-path');fs.mkdirSync(empty);
+  const env={...process.env,PATH:empty,DEVCTX_PROJECT_ROOT:root};
+  // Avoid duplicate case-insensitive environment keys on Windows.
+  for(const key of Object.keys(env)) if(key.toLowerCase()==='path'&&key!=='PATH') delete env[key];
+  const nav=spawnSync(process.execPath,[path.join(packageRoot,'scripts/search-server.js')],{cwd:root,env,encoding:'utf8',timeout:10000});
+  assert.equal(nav.status,1);
+  assert.match(nav.stderr,/Optional navigation requires ripgrep/);
+  const core=spawnSync(process.execPath,[path.join(packageRoot,'scripts/devctx-server.js'),'--version'],{cwd:root,env,encoding:'utf8',timeout:10000});
+  assert.equal(core.status,0);assert.match(core.stdout,/2\.8\.0/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(packageRoot,'package.json'),'utf8')).dependencies['@vscode/ripgrep'],undefined);
 });

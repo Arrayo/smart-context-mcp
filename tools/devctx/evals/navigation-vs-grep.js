@@ -3,7 +3,6 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
-import { rgPath } from '@vscode/ripgrep';
 import { setProjectRoot } from '../src/utils/runtime-config.js';
 import { smartSearch } from '../src/tools/smart-search.js';
 import { ensureIndexReady } from '../src/index-manager.js';
@@ -21,7 +20,7 @@ try {
     if(!sample.query||!sample.expectedFiles?.length)continue;
     const expect=new Set(sample.expectedFiles);let native=[];
     const a=performance.now();
-    try {native=execFileSync(rgPath,['-ilF','--sort','path','--glob','!.devctx/**','--',sample.query,'.'],{cwd:root,encoding:'utf8'}).split('\n').filter(Boolean).map(f=>f.replace(/^\.\//,''));}
+    try {native=execFileSync('rg',['-ilF','--sort','path','--glob','!.devctx/**','--',sample.query,'.'],{cwd:root,encoding:'utf8'}).split('\n').filter(Boolean).map(f=>f.replace(/^\.\//,''));}
     catch(error){if(error.status!==1)throw error;}
     const grepMs=performance.now()-a,b=performance.now();
     const response=await smartSearch({query:sample.query,cwd:root,maxFiles:5,_testIgnoreSessionSignals:true});

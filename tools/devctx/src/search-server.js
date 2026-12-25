@@ -9,6 +9,7 @@ import { smartCode } from './tools/smart-code.js';
 import { asTextResult, version } from './server.js';
 import { repository } from './core/repository.js';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 export const createSearchServer = () => {
   process.env.DEVCTX_NAVIGATION_MODULE='1';
@@ -107,6 +108,8 @@ export const createSearchServer = () => {
   return server;
 };
 export const runSearchServer = async () => {
+  const check=spawnSync('rg',['--version'],{stdio:'ignore',timeout:3000});
+  if(check.status!==0) throw new Error('Optional navigation requires ripgrep (rg) on PATH. The core smart-context-server does not require it.');
   const server=createSearchServer();
   await server.connect(new StdioServerTransport());
   return server;
