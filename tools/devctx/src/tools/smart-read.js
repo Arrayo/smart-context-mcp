@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { rgPath } from '@vscode/ripgrep';
 import { buildMetrics, persistMetrics } from '../metrics.js';
 import { loadIndexForQuery, queryIndex, queryRelated, getGraphCoverage } from '../index.js';
+import { ensureIndexReady } from '../index-manager.js';
 import { isDockerfile, readTextFile } from '../utils/fs.js';
 import { projectRoot } from '../utils/paths.js';
 import { truncate } from '../utils/text.js';
@@ -590,6 +591,7 @@ export const smartRead = async ({ filePath, mode = 'outline', startLine, endLine
     if (!symbol) {
       compressedText = 'Error: symbol parameter is required for explain mode';
     } else {
+      await ensureIndexReady({root:effectiveRoot});
       const explanations = await explainSymbols({
         fullPath,
         content,

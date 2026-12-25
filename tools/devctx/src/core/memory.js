@@ -59,9 +59,7 @@ const checkRevision = (row,revision) => {
   if(row && row.revision!==revision) throw new Error('Revision conflict: expectedRevision='+row.revision+' for '+row.id+'. Read it before updating.');
   if(!row && revision!==undefined) throw new Error('Memory key does not exist.');
 };
-export const memoryOperation = (repo,args) => {
-  const scope=args.scope||'project';
-  return openStore(repo,scope,db=>{
+export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') => {
     const {action,key,expectedRevision,offset=0,limit=8}=args;
     if(action==='search') {
       if(!args.query?.trim()&&!args.files?.length&&!args.symbols?.length) throw new Error('Search requires query, files or symbols. Use list for inventory.');
@@ -128,5 +126,5 @@ export const memoryOperation = (repo,args) => {
     db.prepare('INSERT INTO memory VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,revision=excluded.revision,updated=excluded.updated')
       .run(id,json(body),revision,row?.created||at,at);
     return {success:true,key:id,revision,possibleRelated:warnings, ...(warnings.some(w=>w.possibleContradiction)?{warning:'Possible contradiction: inspect and reconcile; neither entry is automatically discarded.'}:{})};
-  });
 };
+export const memoryOperation=(repo,args)=>openStore(repo,args.scope||'project',db=>applyMemoryOperation(db,repo,args));

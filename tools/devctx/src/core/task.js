@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { openStore, json, parse, now } from './database.js';
 import { clean, words, normalizedKey } from './text.js';
 import { safeRelative, git } from './repository.js';
+import { applyMemoryOperation } from './memory.js';
 import { listEvidence, recordEvidence } from './verification.js';
 
 const get = (db,id) => db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
@@ -77,7 +78,8 @@ export const taskOperation=(repo,args)=>openStore(repo,'project',db=>{
     task.gitAtCheckpoint=capture(repo);
     task.initialCommit=repo.head;
     db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)').run(id,ticket,args.branch||repo.branch,task.goal,json(task),1,at,at);
-    return {...taskResponse(db,repo,get(db,id)),resumed:false};
+    const knowledgeChanges=(args.update?.lessons||[]).map(lesson=>applyMemoryOperation(db,repo,{...lesson,action:'save'},'project'));
+    return {...taskResponse(db,repo,get(db,id)),resumed:false,...(knowledgeChanges.length?{knowledgeChanges}:{})};
   }
   if(!taskId) throw new Error('taskId is required; no implicit active session is used.');
   const row=get(db,taskId);
@@ -104,5 +106,6 @@ export const taskOperation=(repo,args)=>openStore(repo,'project',db=>{
   if(state.status==='completed'&&(state.questions?.length||state.blockers?.length||state.waitingFor)) throw new Error('Resolve open questions/blockers and waitingFor before marking a ticket completed; otherwise close the session without completing the ticket.');
   state.gitAtCheckpoint=capture(repo);
   db.prepare('UPDATE tasks SET goal=?,state=?,revision=revision+1,updated=? WHERE id=?').run(state.goal||row.goal,json(state),now(),row.id);
-  return {...taskResponse(db,repo,get(db,row.id),false),persisted:true,...(action==='close'?{closedSession:true}:{})};
+  const knowledgeChanges=(args.update?.lessons||[]).map(lesson=>applyMemoryOperation(db,repo,{...lesson,action:'save'},'project'));
+  return {...taskResponse(db,repo,get(db,row.id),false),persisted:true,...(knowledgeChanges.length?{knowledgeChanges}:{}),...(action==='close'?{closedSession:true}:{})};
 });

@@ -13,7 +13,7 @@ const require=createRequire(import.meta.url);
 export const {version}=require('../package.json');
 export const instructions=`DevCtx is durable technical memory, not a coding tool. Use native search, edit and test tools.
 For substantial work, smart_task start with a ticket or goal; retain taskId and revision. Save meaningful progress and the actual next step, close resolved questions with questions:[], close when done. Do not call for trivial questions.
-Use smart_memory search with relevant words, files or symbols. Save durable decisions, working solutions and failed attempts with evidence and a stable key; use expectedRevision to improve or invalidate. Never save routine task status as knowledge. Failed or invalidated entries mean avoid; possible contradictions and changed files require review. Global scope is opt-in.
+Use smart_memory search with relevant words, files or symbols. At checkpoint, update.lessons can atomically save explicit reusable knowledge with the task. Save durable decisions, working solutions and failed attempts with evidence and a stable key; use expectedRevision to improve or invalidate. Never save routine task status as knowledge. Failed or invalidated entries mean avoid; possible contradictions and changed files require review. Global scope is opt-in.
 After native tests, smart_task record_test with command, exit code, output/counts and commit when known. External reports are declared, not independently verified. smart_review summarizes Git changes and can attach historical evidence. No automatic claims of test coverage.`;
 export const asTextResult = result => ({
   ...(result?.success===false||result?.error||result?.blocked?{isError:true}:{}),
@@ -26,7 +26,7 @@ const handle=fn=>async args=>{
 export const createDevctxServer=()=>{
   const server=new McpServer({name:'devctx',version},{instructions});
   server.registerTool('smart_task',{
-    description:'Resume or create work by taskId, ticket or branch; get/list, save, close, archive/reset, record_test, evidence. Saves require taskId and expectedRevision; array fields replace, omitted fields remain. Reset archives without deleting memory. External tests are labeled declared. Worktrees share state.',
+    description:'Resume or create work by taskId, ticket or branch; get/list, save, close, archive/reset, record_test, evidence. Saves require taskId and expectedRevision; array fields replace, omitted fields remain. update.lessons atomically saves explicit reusable knowledge. Reset archives without deleting memory. External tests are labeled declared. Worktrees share state.',
     inputSchema:taskSchema,
   },handle(args=>taskOperation(repository(),validateAction('task',args))));
   server.registerTool('smart_memory',{

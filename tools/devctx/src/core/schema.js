@@ -7,10 +7,12 @@ const offset=z.number().int().min(0).optional();
 const limit=z.number().int().min(1).max(50).optional();
 const status=z.enum(['open','blocked','completed','archived']);
 const outcome=z.enum(['worked','failed','partial','unverified']);
+const lesson=z.object({key:identifier,expectedRevision:revision.optional(),text:z.string().min(1).max(24000),
+  evidence:z.string().min(1).max(24000),outcome:outcome,files:strings.optional(),symbols:strings.optional(),tags:strings.optional(),evidenceId:identifier.optional()}).strict();
 const taskUpdate=z.object({
   goal:line.optional(),nextStep:z.string().max(8000).optional(),currentFocus:z.string().max(8000).optional(),waitingFor:z.string().max(4000).optional(),
   status:status.optional(),questions:strings.optional(),blockers:strings.optional(),completed:strings.optional(),decisions:strings.optional(),
-  attempts:strings.optional(),files:strings.optional(),symbols:strings.optional(),
+  attempts:strings.optional(),files:strings.optional(),symbols:strings.optional(),lessons:z.array(lesson).max(12).optional(),
 }).strict();
 const counts=z.object({total:z.number().int().min(0),executed:z.number().int().min(0),passed:z.number().int().min(0),failed:z.number().int().min(0)})
   .strict().refine(c=>c.total>=c.executed&&c.executed===c.passed+c.failed,'Inconsistent test counts.');

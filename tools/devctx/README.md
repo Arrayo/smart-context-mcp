@@ -25,7 +25,7 @@ Use the agent's native shell, editor and test runner. No forced task calls, back
 ## Normal workflow
 
 1. Say “Continue FRONT-1550” (or work on a named feature branch). A supported hook returns the status, next step, waiting-for and last test. Otherwise the agent uses `smart_task(action="start", ticket="FRONT-1550", goal="...")`.
-2. Save decisions, failed attempts, pending questions and blockers with `smart_task(action="save", taskId, expectedRevision, update)`. Fields omitted are preserved; an explicitly empty list clears it.
+2. Save decisions, failed attempts, pending questions and blockers with `smart_task(action="save", taskId, expectedRevision, update)`. Fields omitted are preserved; an explicitly empty list clears it. Add explicitly curated reusable facts/failures using update.lessons (same fields as a memory save) to persist task and knowledge atomically.
 3. Save durable technical knowledge separately with `smart_memory(action="save", key, text, evidence, outcome, files, symbols, tags)`. Use a stable key, attach `evidenceId` when appropriate, and tag known traps with `pitfall`.
 4. Record externally run tests via `smart_task(action="record_test", taskId, test={command,exitCode,output})` if a hook did not capture them. External declarations are not independently observed tests.
 5. On session close, checkpoint open items with `action="close"`; set `update.status="completed"` only when the ticket is actually resolved. `reset` and `archive` preserve the task, memory and evidence.

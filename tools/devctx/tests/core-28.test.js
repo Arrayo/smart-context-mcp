@@ -320,3 +320,24 @@ test('review reports potential affected callers/tests beyond raw diff and attach
   assert.match(JSON.stringify(body.files),/consumer\.js/);assert.match(JSON.stringify(body.files),/service\.test\.js/);
   assert.equal(body.verification.evidence[0].verification,'declared_not_observed');
 });
+
+test('closing one checkpoint can atomically save explicit lessons; invalid lesson rolls back task update',t=>{
+  const {repo}=fixture(t),a=start(repo,'Close task with knowledge');
+  const lesson={key:'timer-trap',text:'Retrying fake timers blocks the clock',outcome:'failed',evidence:'Regression failed',files:['timer.js']};
+  const closed=task(repo,{action:'close',taskId:a.taskId,expectedRevision:a.revision,update:{nextStep:'Try real timers',lessons:[lesson]}});
+  assert.equal(closed.knowledgeChanges[0].revision,1);
+  assert.equal(get(repo,'timer-trap').entry.recommendation,'avoid');
+  assert.throws(()=>task(repo,{action:'save',taskId:a.taskId,expectedRevision:closed.task.revision,update:{nextStep:'Should not persist',lessons:[{...lesson,text:'Rewrite without revision'}]}}),/Revision/);
+  assert.equal(task(repo,{action:'get',taskId:a.taskId}).task.nextStep,'Try real timers');
+});
+
+test('legacy state under configured app root migrates with repository-relative file paths',t=>{
+  const f=fixture(t),app=path.join(f.root,'apps','web');fs.mkdirSync(path.join(app,'.devctx'),{recursive:true});
+  fs.writeFileSync(path.join(app,'timer.js'),'export const timer=1;');
+  const db=new DatabaseSync(path.join(app,'.devctx','state.sqlite'));
+  db.exec('CREATE TABLE project_knowledge(key,kind,text,outcome,status,evidence,files_json,fingerprints_json,revision,recorded_at,updated_at)');
+  db.prepare('INSERT INTO project_knowledge VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('app-memory','reported_knowledge','Timer trap in app','failed','active','observed','["timer.js"]','{}',1,'2024-01-01','2024-01-01');db.close();
+  const repo=repository(app);
+  assert.deepEqual(get(repo,'app-memory').entry.files,['apps/web/timer.js']);
+  assert.deepEqual(get(repository(f.root),'app-memory').entry.files,['apps/web/timer.js']);
+});

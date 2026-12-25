@@ -31,6 +31,7 @@ export const repository = (start = projectRoot) => {
     .filter(candidate => fs.existsSync(candidate)).map(candidate => fs.realpathSync(candidate)) : [root];
   const stateDir = commonDir ? path.join(commonDir, 'devctx') : path.join(root, '.devctx');
   return { root, commonDir, branch, head, worktrees: [...new Set([root, ...worktrees])],
+    legacyRoots:[...new Set([workingRoot,root,...worktrees])],
     stateFile: process.env.DEVCTX_CORE_DB_PATH || path.join(stateDir, 'memory-2.8.sqlite'),
     globalFile: process.env.DEVCTX_CORE_GLOBAL_DB || path.join(os.homedir(), '.devctx', 'memory-2.8-global.sqlite'),
     globalLegacy: process.env.DEVCTX_GLOBAL_DB || path.join(os.homedir(), '.devctx', 'global.db'),

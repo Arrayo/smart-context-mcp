@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS imports(source TEXT PRIMARY KEY, imported_at TEXT NOT
 export const openStore = (repo, scope = 'project', operation = db => db) => {
   if (scope === 'global' && !repo.globalEnabled) throw new Error('Global memory is disabled. Set DEVCTX_GLOBAL_MEMORY=true to opt in.');
   const file = scope === 'global' ? repo.globalFile : repo.stateFile;
-  const legacyPaths=[repo.globalLegacy,...repo.worktrees.map(root=>path.join(root,'.devctx','state.sqlite')),process.env.DEVCTX_STATE_DB_PATH].filter(Boolean).map(file=>path.resolve(file));
+  if(fs.existsSync(file)&&fs.lstatSync(file).isSymbolicLink())throw new Error('Memory database must not be a symlink.');
+  const legacyPaths=[repo.globalLegacy,...(repo.legacyRoots||repo.worktrees).map(root=>path.join(root,'.devctx','state.sqlite')),process.env.DEVCTX_STATE_DB_PATH].filter(Boolean).map(file=>path.resolve(file));
   if(legacyPaths.includes(path.resolve(file))) throw new Error('The new store must not overwrite a legacy database.');
   if(path.resolve(repo.globalFile)===path.resolve(repo.stateFile)) throw new Error('Global and project databases must be separate.');
   fs.mkdirSync(path.dirname(file), {recursive:true, mode:0o700});
@@ -33,6 +34,9 @@ export const openStore = (repo, scope = 'project', operation = db => db) => {
   }
   const db = new DatabaseSync(file);
   try {
+    db.exec('PRAGMA busy_timeout='+(process.env.DEVCTX_HOOK==='1'?250:10000));
+    const existingTables=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
+    if(existingTables.length&&(!existingTables.includes('meta')||!db.prepare("SELECT value FROM meta WHERE key='schema'").get()))throw new Error('Unknown database format; preserve the original.');
     db.exec('PRAGMA busy_timeout='+(process.env.DEVCTX_HOOK==='1'?250:10000)+'; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;');
     try {
       const before=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
