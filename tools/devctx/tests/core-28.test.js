@@ -22,7 +22,7 @@ const fixture=t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'devctx-28-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const root=path.join(dir,'repo');fs.mkdirSync(root);
-  git(root,'init','-b','main');git(root,'config','user.email','test@example.invalid');git(root,'config','user.name','Test');
+  git(root,'init');git(root,'symbolic-ref','HEAD','refs/heads/main');git(root,'config','user.email','test@example.invalid');git(root,'config','user.name','Test');
   fs.writeFileSync(path.join(root,'.gitignore'),'.devctx/\n');
   fs.writeFileSync(path.join(root,'timer.js'),'export const timer = 1;\n');
   git(root,'add','.');git(root,'commit','-m','initial');
@@ -752,4 +752,50 @@ test('indexed duplicate candidates still require exact full content, even after 
   assert.equal(learn(repo,'prefix-b',prefix+'beta').key,'prefix-b');
   assert.equal(learn(repo,'prefix-alias',prefix+'alpha').duplicateOf,'prefix-a');
   assert.equal(memory(repo,{action:'list'}).total,2);
+});
+
+test('legacy Git options preserve repository identity, worktree continuity and isolation',t=>{
+  const f=fixture(t),unrelated=fixture(t);
+  const target=path.join(f.dir,'linked tree ñ');
+  git(f.root,'worktree','add','-b','legacy-feature',target);
+  const nested=path.join(target,'subdirectory');fs.mkdirSync(nested);
+  // Simulate the option support of older Git; delegate all supported queries
+  // to real Git (including its relative common-directory paths).
+  let fallbacks=0;
+  const legacy=(cwd,args)=>{
+    assert.ok(!args.some(arg=>arg.startsWith('--path-format')));
+    if(args[0]==='worktree'&&args.includes('-z'))throw Object.assign(new Error('unknown switch z'),{status:129});
+    let output=execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'});
+    if(args.includes('worktree')&&args.includes('list')){
+      fallbacks++;
+      // A stale or misleading path must never be treated as this repo.
+      output+='\nworktree '+unrelated.root+'\nHEAD '+unrelated.repo.head+'\nbranch refs/heads/main\n\n';
+    }
+    return output;
+  };
+  const root=repository(f.root,legacy),linked=repository(nested,legacy);
+  assert.equal(root.root,f.root);assert.equal(linked.root,target);
+  assert.equal(root.stateFile,linked.stateFile);
+  assert.deepEqual(new Set(root.worktrees),new Set([f.root,target]));
+  assert.deepEqual(new Set(linked.worktrees),new Set([f.root,target]));
+  const original=save(root,start(root,'Legacy Git continuity','OLD-25'),{nextStep:'Continue on linked worktree'});
+  learn(root,'legacy-git','Preserve old Git projects.');
+  assert.equal(task(linked,{action:'start',ticket:'OLD-25'}).task.taskId,original.taskId);
+  assert.equal(get(linked,'legacy-git').entry.text,'Preserve old Git projects.');
+  assert.equal(memory(unrelated.repo,{action:'list'}).total,0);
+  assert.equal(fallbacks,2);
+  assert.throws(()=>repository(f.root,(cwd,args)=>{
+    if(args[0]==='worktree')throw Object.assign(new Error('timed out'),{code:'ETIMEDOUT'});
+    return legacy(cwd,args);
+  }),/timed out/);
+});
+
+test('missing test binaries fail early with actionable guidance, without changing core availability',t=>{
+  const {root}=fixture(t),empty=path.join(root,'empty-path');fs.mkdirSync(empty);
+  const env={...process.env};
+  for(const key of Object.keys(env))if(key.toLowerCase()==='path')delete env[key];
+  env.PATH=empty;
+  const result=spawnSync(process.execPath,[path.join(packageRoot,'tests','check-prerequisites.mjs')],{cwd:root,env,encoding:'utf8'});
+  assert.equal(result.status,1);assert.match(result.stderr,/Missing\/unavailable: git, rg/);
+  assert.match(result.stderr,/npm run test:core do not require ripgrep/);
 });

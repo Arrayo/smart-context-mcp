@@ -37,7 +37,7 @@ const call=async(client,name,args,expectError=false)=>{
 };
 try {
   fs.mkdirSync(root);fs.mkdirSync(home);fs.mkdirSync(path.join(root,'rules'));
-  git(root,'init','-b','main');git(root,'config','user.name','Soak');git(root,'config','user.email','soak@example.invalid');
+  git(root,'init');git(root,'symbolic-ref','HEAD','refs/heads/main');git(root,'config','user.name','Soak');git(root,'config','user.email','soak@example.invalid');
   for(const [i,t] of expected.entries())fs.writeFileSync(path.join(root,t.file),`export const ${t.symbol} = ${i};\n`);
   fs.writeFileSync(path.join(root,'package.json'),'{"type":"module","private":true}\n');
   fs.writeFileSync(path.join(root,'smoke.test.js'),"import test from 'node:test'; import assert from 'node:assert/strict'; import {rule0} from './rules/rule-0.js'; test('rule loads',()=>assert.equal(rule0,0));\n");

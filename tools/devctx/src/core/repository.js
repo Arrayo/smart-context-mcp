@@ -10,8 +10,49 @@ export const git = (root, args) => execFileSync('git', args, {
   cwd: root, encoding: 'utf8', timeout: process.env.DEVCTX_HOOK==='1'?800:5000, maxBuffer: 8 * 1024 * 1024,
   stdio: ['ignore', 'pipe', 'ignore'],
 });
-const tryGit = (root, args) => { try { return git(root, args).trim(); } catch { return null; } };
-export const repository = (start) => {
+const tryGit = (root, args, run=git) => { try { return run(root, args).trim(); } catch { return null; } };
+const gitPath = (root,args,run) => {
+  try {
+    // Older Git versions already expose --git-common-dir, but may return
+    // a path relative to the invocation directory. Preserve spaces in paths.
+    const value=run(root,args).replace(/\r?\n$/,'');
+    return value?fs.realpathSync(path.resolve(root,value)):null;
+  } catch { return null; }
+};
+const commonDirectory=(root,run)=>gitPath(root,['rev-parse','--git-common-dir'],run);
+const decodeLegacyPath=value=>{
+  if(!value.startsWith('"'))return value;
+  if(!value.endsWith('"'))throw new Error('Malformed quoted Git worktree path.');
+  // With core.quotePath=false Unicode stays literal; Git still quotes control
+  // characters and backslashes. Decode only the documented C-style escapes.
+  const escapes={a:'\x07',b:'\b',t:'\t',n:'\n',v:'\v',f:'\f',r:'\r','"':'"','\\':'\\'};
+  return value.slice(1,-1).replace(/\\(.)/gs,(_,escape)=>{
+    if(!Object.hasOwn(escapes,escape))throw new Error('Unsupported quoted Git worktree path; upgrade Git for NUL-delimited paths.');
+    return escapes[escape];
+  });
+};
+const discoverWorktrees=(root,commonDir,run)=>{
+  let paths;
+  try {
+    paths=run(root,['worktree','list','--porcelain','-z']).split('\0').filter(field=>field.startsWith('worktree ')).map(field=>field.slice(9));
+  } catch(error) {
+    // Git 2.25 supports porcelain output, but not its NUL terminator.
+    // Fall back only for the unsupported-option exit status, never a timeout.
+    if(error.status!==129)throw error;
+    const records=run(root,['-c','core.quotePath=false','worktree','list','--porcelain']).split(/\r?\n\r?\n/).filter(record=>record.trim());
+    paths=records.map(record=>{
+      const [first,...fields]=record.split(/\r?\n/).filter(Boolean);
+      if(!first?.startsWith('worktree ')||fields.some(field=>!/^(HEAD |branch |detached$|bare$|locked(?: |$)|prunable(?: |$))/.test(field)))
+        throw new Error('Ambiguous legacy Git worktree listing; upgrade Git for NUL-delimited paths.');
+      return decodeLegacyPath(first.slice(9));
+    });
+    // The line-delimited format is less robust than -z. Never migrate from
+    // an unrelated directory, even if a stale worktree or path resembles one.
+    paths=paths.filter(candidate=>path.isAbsolute(candidate)&&fs.existsSync(candidate)&&commonDirectory(candidate,run)===commonDir);
+  }
+  return paths.filter(candidate=>fs.existsSync(candidate)).map(candidate=>fs.realpathSync(candidate));
+};
+export const repository = (start,run=git) => {
   let workingRoot=fs.realpathSync(start??projectRoot);
   // A managed project config can travel with a linked worktree. Prefer
   // its launch directory only when Git proves it is the same repository;
@@ -19,27 +60,24 @@ export const repository = (start) => {
   if(start===undefined&&(process.argv.includes('--prefer-cwd-worktree')||process.env.DEVCTX_PREFER_CWD_WORKTREE==='true')) {
     const cwd=fs.realpathSync(process.cwd());
     if(cwd!==workingRoot) {
-      const configuredCommon=tryGit(workingRoot,['rev-parse','--path-format=absolute','--git-common-dir']);
-      const currentCommon=tryGit(cwd,['rev-parse','--path-format=absolute','--git-common-dir']);
-      if(configuredCommon&&currentCommon&&fs.realpathSync(configuredCommon)===fs.realpathSync(currentCommon))workingRoot=cwd;
+      const configuredCommon=commonDirectory(workingRoot,run);
+      const currentCommon=commonDirectory(cwd,run);
+      if(configuredCommon&&currentCommon&&configuredCommon===currentCommon)workingRoot=cwd;
     }
   }
-  const top = tryGit(workingRoot, ['rev-parse', '--show-toplevel']);
+  const top = gitPath(workingRoot, ['rev-parse', '--show-toplevel'],run);
   if(!top) {
     for(let candidate=workingRoot;;candidate=path.dirname(candidate)) {
       if(fs.existsSync(path.join(candidate,'.git'))) throw new Error('Git repository detected but Git root cannot be resolved; refusing isolated memory.');
       if(candidate===path.dirname(candidate))break;
     }
   }
-  const root = top ? fs.realpathSync(top) : workingRoot;
-  const common = top && tryGit(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (top && !common) throw new Error('Git common directory unavailable; refusing to create isolated memory.');
-  const commonDir = common ? fs.realpathSync(common) : null;
-  const branch = commonDir ? tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']) : null;
-  const head = commonDir ? tryGit(root, ['rev-parse', '--verify', 'HEAD']) : null;
-  const worktrees = commonDir ? git(root, ['worktree', 'list', '--porcelain', '-z']).split('\0')
-    .filter(field => field.startsWith('worktree ')).map(field => field.slice(9))
-    .filter(candidate => fs.existsSync(candidate)).map(candidate => fs.realpathSync(candidate)) : [root];
+  const root = top || workingRoot;
+  const commonDir = top ? commonDirectory(root,run) : null;
+  if (top && !commonDir) throw new Error('Git common directory unavailable; refusing to create isolated memory.');
+  const branch = commonDir ? tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'],run) : null;
+  const head = commonDir ? tryGit(root, ['rev-parse', '--verify', 'HEAD'],run) : null;
+  const worktrees = commonDir ? discoverWorktrees(root,commonDir,run) : [root];
   const stateDir = commonDir ? path.join(commonDir, 'devctx') : path.join(root, '.devctx');
   return { root, commonDir, branch, head, worktrees: [...new Set([root, ...worktrees])],
     legacyRoots:[...new Set([workingRoot,root,...worktrees])],

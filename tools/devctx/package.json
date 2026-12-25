@@ -51,6 +51,7 @@
   ],
   "scripts": {
     "start": "node ./scripts/devctx-server.js",
+    "pretest": "node ./tests/check-prerequisites.mjs",
     "test": "node --test --test-concurrency=1 ./tests/*.test.js",
     "test:core": "node --test ./tests/core-28.test.js",
     "eval:navigation": "node ./evals/harness.js --tool=both --strict",

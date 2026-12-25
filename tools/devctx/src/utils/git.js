@@ -20,7 +20,9 @@ export const resolveGitRef = async (ref, cwd) => {
   }
   if (!findGitRoot(cwd)) throw new Error('Not a Git repository; select a Git working tree.');
   try {
-    const { stdout } = await run('git', ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'], {
+    // A single argument, with leading option syntax already rejected above.
+    // Avoid requiring newer rev-parse options on older Git installations.
+    const { stdout } = await run('git', ['rev-parse', '--verify', ref + '^{commit}'], {
       cwd, timeout: 10000,
     });
     const sha = stdout.trim();

@@ -157,7 +157,7 @@ const simulate=async()=>{
   const sums=metrics();let workers=0,protocolChecks=0;
   try{
     fs.mkdirSync(root);fs.mkdirSync(home);fs.mkdirSync(path.join(root,'rules'));
-    git(root,'init','-b','main');git(root,'config','user.name','Year Simulator');git(root,'config','user.email','year@example.invalid');
+    git(root,'init');git(root,'symbolic-ref','HEAD','refs/heads/main');git(root,'config','user.name','Year Simulator');git(root,'config','user.email','year@example.invalid');
     for(let i=0;i<n;i++)fs.writeFileSync(path.join(root,file(i)),`export const ${symbol(i)} = ${i};\n`);
     fs.writeFileSync(path.join(root,'package.json'),'{"type":"module","private":true}\n');
     fs.writeFileSync(path.join(root,'smoke.test.js'),"import test from 'node:test'; import assert from 'node:assert/strict'; const i=Number(process.env.YEAR_RULE_INDEX); test('discount rule identity',async()=>assert.equal((await import('./rules/rule-'+i+'.js'))['discountRule'+i],i));\n");

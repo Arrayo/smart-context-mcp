@@ -8,7 +8,7 @@ Version 2.8.0 deliberately focuses on a three-tool core. It replaces the broader
 
 ## Quick start
 
-Requires Node.js 22.13+ (Node 24 recommended). This documentation describes version **2.8.0**.
+Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.0**.
 
 ```bash
 npm install -g smart-context-mcp@2.8.0
@@ -154,7 +154,7 @@ npm run eval:scale
 npm run eval:year
 ```
 
-Install ripgrep for the optional navigation evaluation. The scale and year evaluations are longer-running, on-demand tests. The source checkout includes the evaluation scripts; the published runtime package does not ship the test harnesses. Core regression coverage includes process termination during an uncommitted transaction, migrations, concurrent writes, worktree isolation, ticket resume, explicitly closed questions and synthetic hook events.
+Install Git and ripgrep before running the full source test suite (including the navigation tests) or publishing from source; on Ubuntu/WSL, install ripgrep with `sudo apt install ripgrep`. The test preflight reports missing binaries and does not skip any tests. Installing the core from npm and running `npm run test:core` do not require ripgrep. The scale and year evaluations are longer-running, on-demand tests. The source checkout includes the evaluation scripts; the published runtime package does not ship the test harnesses. Core regression coverage includes process termination during an uncommitted transaction, migrations, concurrent writes, worktree isolation, ticket resume, explicitly closed questions and synthetic hook events.
 
 The 2.7 source and documentation are available in Git history. 2.8 intentionally removes the old public API; pin `smart-context-mcp@2.7.0` if you need that API.
 
