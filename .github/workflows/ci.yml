@@ -41,7 +41,7 @@ jobs:
         if: matrix.node-version == 22
         run: |
           npm pack --dry-run
-      - name: Memory lifecycle stress gate (100 tickets / 500 resumptions)
+      - name: Memory lifecycle stress gate (100 tickets / 500 task sessions)
         if: matrix.node-version == 22
         run: npm run eval:reliability
       - name: Optional navigation retrieval quality

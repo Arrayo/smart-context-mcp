@@ -20,7 +20,7 @@ const script=fileURLToPath(new URL('../scripts/devctx-server.js',import.meta.url
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
 const n=100, windows=5;
 const expected=Array.from({length:n},(_,i)=>({ticket:'SOAK-'+(1000+i),file:'rules/rule-'+i+'.js',symbol:'rule'+i,key:'trap-rule-'+i}));
-let sessions=0,servers=0,testsRun=0,historyChecks=0,staleChecks=0,warningChecks=0;
+let sessions=0,starts=0,resumptions=0,servers=0,testsRun=0,historyChecks=0,staleChecks=0,avoidChecks=0;
 const connect=async cwd=>{
   const client=new Client({name:'lifecycle',version:'1'});
   const transport=new StdioClientTransport({command:process.execPath,args:[script],cwd,
@@ -70,7 +70,7 @@ try {
           if((i+phase)%windows!==window)continue;
           const item=expected[i], task=(args,error=false)=>call(client,'smart_task',args,error), memory=args=>call(client,'smart_memory',args);
           const resumed=await task({action:'start',goal:phase%2?`Continuar con ${item.ticket}`:`Continue ${item.ticket}`});
-          sessions++;
+          sessions++;if(resumed.resumed)resumptions++;else starts++;
           const current=resumed.task;
           if(phase===0){
             assert.equal(resumed.resumed,false);item.id=current.taskId;
@@ -87,7 +87,7 @@ try {
           const recalled=await memory({action:'search',symbols:[item.symbol]});
           assert.equal(recalled.total,1);assert.equal(recalled.entries[0].key,item.key);
           const entry=recalled.entries[0];
-          if(phase<3){assert.equal(entry.recommendation,'avoid');warningChecks++;}
+          if(phase<3){assert.equal(entry.recommendation,'avoid');avoidChecks++;}
           if(phase===2&&i>0&&i%10===0){assert.equal(entry.freshness,'needs_review');staleChecks++;}
           if(phase===3&&(i===1||i===2)){assert.equal(entry.freshness,'needs_review');staleChecks++;}
           if(phase===1){
@@ -117,7 +117,7 @@ try {
         }
       }));
     }finally{await Promise.all(clients.map(client=>client.close()));}
-    console.log(JSON.stringify({phase:phase+1,sessions,servers,testsRun,historyChecks,staleChecks,warningChecks}));
+    console.log(JSON.stringify({phase:phase+1,sessions,starts,resumptions,servers,testsRun,historyChecks,staleChecks,avoidChecks}));
   }
   const db=new DatabaseSync(repository(root).stateFile,{readOnly:true});
   try{
@@ -125,5 +125,6 @@ try {
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
     for(const table of ['tasks','memory','evidence','revisions'])assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,n);
   }finally{db.close();}
-  console.log(JSON.stringify({result:'PASS',tickets:n,worktrees:windows,sessions,servers,testsRun,historyChecks,staleChecks,warningChecks,integrity:'ok'}));
+  assert.equal(starts,n);assert.equal(resumptions,n*4);
+  console.log(JSON.stringify({result:'PASS',tickets:n,worktrees:windows,sessions,starts,resumptions,servers,testsRun,historyChecks,staleChecks,avoidChecks,integrity:'ok'}));
 }finally{fs.rmSync(temp,{recursive:true,force:true});}
