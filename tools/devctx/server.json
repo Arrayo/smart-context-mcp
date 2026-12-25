@@ -1,21 +1,21 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Arrayo/smart-context-mcp",
-  "description": "Code-aware context retrieval, compression, and task checkpointing for AI coding agents.",
+  "description": "Persistent technical memory and ticket continuity for AI coding agents.",
   "repository": {
     "url": "https://github.com/Arrayo/smart-context-mcp",
     "source": "github"
   },
-  "version": "2.7.0",
+  "version": "2.8.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "smart-context-mcp",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "transport": {
         "type": "stdio"
       },
-      "installationInstructions": "npm install -g smart-context-mcp && npx smart-context-init --target . --clients all"
+      "installationInstructions": "npm install -g smart-context-mcp@2.8.0 && smart-context-init --target . --clients all"
     }
   ]
 }

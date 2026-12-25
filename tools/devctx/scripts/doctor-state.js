@@ -1,89 +1,28 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
-import path from 'node:path';
-import { smartDoctor } from '../src/tools/smart-doctor.js';
-import { setProjectRoot } from '../src/utils/runtime-config.js';
-
-const writeStdout = (text) => {
-  fs.writeSync(process.stdout.fd, text);
-};
-
-const writeStderr = (text) => {
-  fs.writeSync(process.stderr.fd, text);
-};
-
-const parseArgs = (argv) => {
-  const options = {
-    projectRoot: process.cwd(),
-    json: false,
-    verifyIntegrity: true,
+import { DatabaseSync } from 'node:sqlite';
+import { repository } from '../src/core/repository.js';
+import { openStore } from '../src/core/database.js';
+try {
+  const repo=repository();
+  const migrate=process.argv.includes('--migrate');
+  if(migrate)openStore(repo,'project',()=>null);
+  const inspect=file=>{
+    if(!fs.existsSync(file))return {status:'not_initialized'};
+    const db=new DatabaseSync(file,{readOnly:true});
+    try{
+      const check=db.prepare('PRAGMA quick_check').all();
+      const tables=db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row=>row.name);
+      const healthy=check.every(row=>Object.values(row)[0]==='ok');
+      const required=['tasks','memory','evidence','imports','client_bindings','activity'];
+      if(!healthy||required.some(t=>!tables.includes(t)))return {status:healthy?'schema_pending_or_unknown':'integrity_check_failed',advice:'Preserve database; inspect a backup. Never delete automatically.'};
+      return {status:'healthy',tasks:db.prepare('SELECT count(*) AS total FROM tasks').get().total,
+        memory:db.prepare('SELECT count(*) AS total FROM memory').get().total,evidence:db.prepare('SELECT count(*) AS total FROM evidence').get().total,
+        imports:db.prepare('SELECT * FROM imports').all()};
+    }finally{db.close();}
   };
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
-
-    if (token === '--project-root') {
-      const next = argv[index + 1];
-      if (!next || next.startsWith('--')) {
-        throw new Error('Missing value for --project-root');
-      }
-      options.projectRoot = path.resolve(next);
-      index += 1;
-      continue;
-    }
-
-    if (token === '--json') {
-      options.json = true;
-      continue;
-    }
-
-    if (token === '--no-integrity') {
-      options.verifyIntegrity = false;
-      continue;
-    }
-
-    throw new Error(`Unknown argument: ${token}`);
-  }
-
-  return options;
-};
-
-const printHuman = (result) => {
-  const writer = result.overall === 'error' ? writeStderr : writeStdout;
-  writer(`devctx doctor: ${result.overall}\n`);
-  writer(`${result.message}\n`);
-
-  for (const check of result.checks ?? []) {
-    writer(`\n[${check.status}] ${check.id}: ${check.message}\n`);
-    for (const action of check.recommendedActions ?? []) {
-      writer(`- ${action}\n`);
-    }
-  }
-};
-
-const main = async () => {
-  const options = parseArgs(process.argv.slice(2));
-  setProjectRoot(options.projectRoot);
-
-  const result = await smartDoctor({
-    verifyIntegrity: options.verifyIntegrity,
-  });
-
-  if (options.json) {
-    const output = `${JSON.stringify(result, null, 2)}\n`;
-    if (result.overall === 'error') {
-      writeStderr(output);
-    } else {
-      writeStdout(output);
-    }
-  } else {
-    printHuman(result);
-  }
-
-  process.exitCode = result.overall === 'error' ? 1 : 0;
-};
-
-main().catch((error) => {
-  writeStderr(`${error.message}\n`);
-  process.exitCode = 1;
-});
+  console.log(JSON.stringify({version:JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version,root:repo.root,commonGitDirectory:repo.commonDir,branch:repo.branch,database:repo.stateFile,project:inspect(repo.stateFile),
+    global:repo.globalEnabled?inspect(repo.globalFile):{status:'disabled'},
+    legacySources:repo.worktrees.map(root=>root+'/.devctx/state.sqlite').filter(file=>fs.existsSync(file)),
+    advice:'Run smart-context-doctor --migrate to import old project state; originals are preserved.'},null,2));
+}catch(error){console.error(JSON.stringify({success:false,error:error.message,advice:'Keep original database; inspect a copy.'}));process.exitCode=1;}

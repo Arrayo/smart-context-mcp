@@ -1,8 +1,8 @@
 {
   "name": "smart-context-mcp",
   "mcpName": "io.github.Arrayo/smart-context-mcp",
-  "version": "2.7.0",
-  "description": "MCP server for code-aware context retrieval, compression, and task checkpointing for AI coding agents.",
+  "version": "2.8.0",
+  "description": "Persistent technical memory and ticket continuity for AI coding agents.",
   "author": "Francisco Caballero Portero <fcp1978@hotmail.com>",
   "type": "module",
   "repository": {
@@ -14,13 +14,11 @@
     "url": "https://github.com/Arrayo/smart-context-mcp/issues"
   },
   "bin": {
-    "smart-context-headless": "scripts/headless-wrapper.js",
-    "smart-context-task": "scripts/task-runner.js",
     "smart-context-server": "scripts/devctx-server.js",
-    "smart-context-init": "scripts/init-clients.js",
     "smart-context-mcp": "scripts/devctx-server.js",
-    "smart-context-report": "scripts/report-metrics.js",
+    "smart-context-init": "scripts/init-clients.js",
     "smart-context-doctor": "scripts/doctor-state.js",
+    "smart-context-navigation": "scripts/search-server.js",
     "smart-context-protect": "scripts/check-repo-safety.js"
   },
   "exports": {
@@ -35,52 +33,28 @@
     "scripts/check-repo-safety.js",
     "scripts/doctor-state.js",
     "scripts/devctx-server.js",
-    "scripts/headless-wrapper.js",
     "scripts/init-clients.js",
-    "scripts/task-runner.js",
-    "scripts/report-metrics.js",
-    "scripts/report-workflow-metrics.js",
-    "scripts/report-adoption-metrics.js",
+    "scripts/search-server.js",
     "agent-rules/profiles-compact/*.mdc"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "license": "MIT",
   "keywords": [
     "mcp",
     "model-context-protocol",
-    "ai-tools",
-    "code-search",
-    "ripgrep",
-    "devtools"
+    "ai-agents",
+    "persistent-memory",
+    "worktrees",
+    "task-continuity"
   ],
   "scripts": {
     "start": "node ./scripts/devctx-server.js",
-    "smoke": "node ./scripts/smoke-test.js",
-    "smoke:json": "node ./scripts/smoke-test.js --json",
-    "init:clients": "node ./scripts/init-clients.js",
-    "smoke:formats": "node ./scripts/format-smoke.js",
     "test": "node --test --test-concurrency=1 ./tests/*.test.js",
-    "test:fast": "node --test --test-concurrency=4 ./tests/*.test.js",
-    "verify": "node ./scripts/verify-features-direct.js",
-    "benchmark": "node ./scripts/run-benchmark.js",
-    "benchmark:orchestration": "node ./evals/orchestration-benchmark.js",
-    "benchmark:orchestration:release": "node ./evals/orchestration-benchmark.js --baseline=./evals/orchestration-release-baseline.json",
-    "eval": "node ./evals/harness.js",
-    "eval:context": "node ./evals/harness.js --tool=context",
-    "eval:both": "node ./evals/harness.js --tool=both",
-    "eval:self": "node ./evals/harness.js --root=../.. --corpus=./evals/corpus/self-tasks.json",
-    "eval:self:json": "node ./evals/harness.js --root=../.. --corpus=./evals/corpus/self-tasks.json --json",
-    "eval:realworld": "node ./evals/realworld-eval.js",
-    "eval:realworld:json": "node ./evals/realworld-eval.js --json",
-    "eval:kpi:baseline": "node ./evals/kpi-baseline.js",
-    "eval:report": "node ./evals/report.js",
-    "report:metrics": "node ./scripts/report-metrics.js",
-    "report:workflows": "node ./scripts/report-workflow-metrics.js",
-    "report:adoption": "node ./scripts/report-adoption-metrics.js",
-    "prepublishOnly": "npm test && npm run benchmark:orchestration:release",
-    "eval:development": "node ./evals/development-workflow.js"
+    "test:core": "node --test ./tests/core-28.test.js",
+    "eval:navigation": "node ./evals/harness.js --tool=both --strict",
+    "prepublishOnly": "npm test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

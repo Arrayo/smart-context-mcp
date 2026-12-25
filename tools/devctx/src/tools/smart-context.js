@@ -1067,7 +1067,7 @@ export const smartContext = async ({
     });
   }
 
-  const priorKnowledge = await recallProjectLearning({ task, scope: root, maxTokens: Math.min(240, Math.floor(effectiveMaxTokens / 10)) });
+  const priorKnowledge = process.env.DEVCTX_NAVIGATION_MODULE==='1'?[]:await recallProjectLearning({ task, scope: root, maxTokens: Math.min(240, Math.floor(effectiveMaxTokens / 10)) });
   const result = {
     success: true,
     ...(priorKnowledge.length ? { priorKnowledge } : {}),

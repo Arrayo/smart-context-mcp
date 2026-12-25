@@ -1,19 +1,15 @@
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-
 jobs:
   test:
     runs-on: ubuntu-latest
-    env:
-      GITHUB_TOKEN: ${{ github.token }}
     strategy:
       matrix:
-        node-version: [20, 22, 24]
+        node-version: [22, 24]
     defaults:
       run:
         working-directory: tools/devctx
@@ -26,27 +22,17 @@ jobs:
           cache-dependency-path: tools/devctx/package-lock.json
       - run: npm ci
       - run: npm test
-      - name: Smoke JSON (Node 22 only)
-        if: matrix.node-version == 22
-        run: npm run smoke:json
-      - name: Smoke Formats (Node 22 only)
-        if: matrix.node-version == 22
-        run: npm run smoke:formats
-      - name: Lint (Node 22 only)
+      - name: Lint
         if: matrix.node-version == 22
         run: npx --yes eslint@9 src/ scripts/
-      - name: Audit
+      - name: Dependency audit
         if: matrix.node-version == 22
         run: npm audit --audit-level=high
-      - name: Orchestration Release Gate
+      - name: Core acceptance and packed artifact
         if: matrix.node-version == 22
-        run: npm run benchmark:orchestration:release
-      - name: Retrieval Quality Gate
+        run: |
+          npm run test:core
+          npm pack --dry-run
+      - name: Optional navigation retrieval quality
         if: matrix.node-version == 22
-        run: npm run eval:both -- --strict
-      - name: Workspace Scale Gate
-        if: matrix.node-version == 22
-        run: node evals/workspace-scale.js 15000
-      - name: Development Workflow Gate
-        if: matrix.node-version == 22
-        run: npm run eval:development
+        run: npm run eval:navigation

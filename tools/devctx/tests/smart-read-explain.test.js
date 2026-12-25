@@ -5,11 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { smartRead, clearReadCache } from '../src/tools/smart-read.js';
+import { setProjectRoot, projectRoot } from '../src/utils/runtime-config.js';
 import { clearExplainCache } from '../src/storage/sqlite.js';
 import { buildStructuralExplanation, detectSideEffects, extractDocstring } from '../src/explain/explainer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const fixturesDir = path.join(__dirname, '../evals/fixtures/sample-project');
+const fixtureSource = path.join(__dirname, '../evals/fixtures/sample-project');
+let fixturesDir = fixtureSource;
 
 const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
 const SKIP_SQLITE_TESTS = nodeMajor < 22 ? 'SQLite support requires Node 22+' : false;
@@ -17,9 +19,13 @@ const SKIP_SQLITE_TESTS = nodeMajor < 22 ? 'SQLite support requires Node 22+' : 
 describe('smart_read mode=explain', { skip: SKIP_SQLITE_TESTS }, () => {
   let originalEnv;
   let tempDir;
+  let originalRoot;
 
   before(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devctx-explain-test-'));
+    fixturesDir=path.join(tempDir,'project');
+    fs.cpSync(fixtureSource,fixturesDir,{recursive:true,filter:file=>!file.includes(path.sep+'.devctx')});
+    originalRoot=projectRoot;setProjectRoot(fixturesDir);
     originalEnv = process.env.DEVCTX_STATE_DB_PATH;
     process.env.DEVCTX_STATE_DB_PATH = path.join(tempDir, 'state.sqlite');
   });
@@ -31,6 +37,7 @@ describe('smart_read mode=explain', { skip: SKIP_SQLITE_TESTS }, () => {
       delete process.env.DEVCTX_STATE_DB_PATH;
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
+    fixturesDir=fixtureSource;setProjectRoot(originalRoot);
   });
 
   beforeEach(async () => {

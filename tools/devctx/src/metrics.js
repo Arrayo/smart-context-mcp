@@ -141,6 +141,7 @@ export const withMetricRequest = async (tool, fn) => {
 };
 
 export const persistMetrics = async (entry) => {
+  if(process.env.DEVCTX_NAVIGATION_MODULE==='1') return;
   const request = metricRequests.getStore();
   if (request && entry.metadata?.origin !== 'delivery') {
     const rootTool = request.tool === 'smart_resume' ? 'smart_turn' : request.tool;

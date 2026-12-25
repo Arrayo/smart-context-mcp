@@ -13,9 +13,6 @@ import {
   isTestPath,
   summarizeIssues,
 } from '../review/heuristics.js';
-import { recordToolUsage } from '../usage-feedback.js';
-import { recordDecision, DECISION_REASONS, EXPECTED_BENEFITS } from '../decision-explainer.js';
-import { recordDevctxOperation } from '../missed-opportunities.js';
 
 const execFile = promisify(execFileCallback);
 
@@ -83,8 +80,13 @@ export const smartReview = async ({
   const root = projectRoot;
   const changed = await getChangedFiles(ref, root);
   if (changed.error) return { success: false, ref, error: changed.error };
-  await ensureIndexReady({ root });
-  const index = loadIndexForQuery(root);
+  if (!changed.files.length && !changed.deleted.length) return {
+    success: true, complete: false, reviewPerformed: false, graphAvailable: false, skippedFiles: [], ref,
+    files: [], summary: { filesChanged: 0, filesAnalyzed: 0, additions: 0, deletions: 0, issuesBySeverity: {high:0,medium:0,low:0}, coverageGap:[],layersTouched:[],crossLayer:false },
+    hints: ['No changed files for this ref; no code was reviewed.'],
+  };
+  const indexState = await ensureIndexReady({ root, force: true });
+  const index = indexState.status==='fallback'?null:loadIndexForQuery(root);
 
   let detailed;
   try {
@@ -165,7 +167,7 @@ export const smartReview = async ({
     hints.push(`Resolve ${issuesBySeverity.high} high-severity issue(s) before merge.`);
   }
   if (coverageGap.length > 0) {
-    hints.push(`Coverage gap: ${coverageGap.length} file(s) changed without touching their tests. Run smart_test action="affected".`);
+    hints.push(`Coverage gap: ${coverageGap.length} file(s) changed without touching their tests. Run relevant tests with your native runner.`);
   }
   if (crossLayer) {
     hints.push(`Cross-layer change touches: ${layersTouched.join(', ')} — verify boundaries.`);
@@ -176,20 +178,11 @@ export const smartReview = async ({
   else if (!complete) hints.push('Review incomplete: some changed files were not analyzed.');
   else if (hints.length === 0) hints.push('No blocking findings detected by heuristics. Still review logic.');
 
-  recordToolUsage({ tool: 'smart_review', savedTokens: 0, target: ref });
-  recordDevctxOperation();
-  recordDecision({
-    tool: 'smart_review',
-    action: `review diff vs ${ref}`,
-    reason: DECISION_REASONS.DIFF_ANALYSIS,
-    alternative: 'Manual review of each file + grep for risky patterns + locate tests',
-    expectedBenefit: `${EXPECTED_BENEFITS.TOKEN_SAVINGS(0)}, single-call review summary with graph impact`,
-    context: `${analyzed.length} files, ${totals.issues.length} issues, gap=${coverageGap.length}`,
-  });
 
   return {
     success: skippedFiles.length === 0,
     complete,
+    reviewPerformed: analyzed.length>0,
     graphAvailable: Boolean(index),
     skippedFiles,
     ref: changed.ref ?? ref,
