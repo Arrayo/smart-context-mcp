@@ -493,3 +493,189 @@ test('task creation rolls back if native session binding cannot be saved',async 
   assert.match(handleHook(repo,{session_id:'broken',hook_event_name:'UserPromptSubmit',prompt:'Start FRONT-91'}),/FRONT-91/);
   assert.equal(task(repo,{action:'list'}).total,1);
 });
+
+test('ambiguous ticket prompts do not create or pollute a task, explicit branch selects its ticket',async t=>{
+  const f=fixture(t),{handleHook}=await import('../src/core/hooks.js');
+  const a=start(f.repo,'First','FRONT-100'),b=start(f.repo,'Second','FRONT-101');
+  assert.throws(()=>task(f.repo,{action:'start',goal:'Compare FRONT-100 and FRONT-101'}),/Multiple ticket/);
+  const repo=repository(worktree(f,'feature-FRONT-100'));
+  assert.equal(task(repo,{action:'start',branch:'feature-FRONT-101'}).task.taskId,b.taskId);
+  const hook=(event,extra)=>handleHook(repo,{session_id:'ambiguous',hook_event_name:event,...extra});
+  assert.match(hook('UserPromptSubmit',{prompt:'Continue FRONT-100'}),/FRONT-100/);
+  assert.match(hook('UserPromptSubmit',{prompt:'Compare FRONT-100 with FRONT-101'}),/paused/);
+  hook('PostToolUse',{tool_name:'Edit',tool_input:{file_path:path.join(repo.root,'timer.js')}});
+  assert.equal(task(repo,{action:'get',taskId:a.taskId}).activityTotal,0);
+  assert.match(hook('UserPromptSubmit',{prompt:'Continue FRONT-101'}),/FRONT-101/);
+  assert.equal(task(repo,{action:'list'}).total,2);
+});
+test('migration resumes latest legacy session for a shared task ID without losing history',t=>{
+  const f=fixture(t),dir=path.join(f.root,'.devctx');fs.mkdirSync(dir);
+  const legacy=path.join(dir,'state.sqlite'),db=new DatabaseSync(legacy);
+  db.exec('CREATE TABLE sessions(session_id,task_id,goal,status,next_step,branch_name,snapshot_json,created_at,updated_at)');
+  const insert=db.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?)');
+  insert.run('old','shared','Investigate APP-100','in_progress','Old next','fix-APP-100','{"decisions":["Keep previous detail"]}','2023-01-01','2023-01-01');
+  insert.run('latest','shared','Investigate APP-100','in_progress','Latest next','fix-APP-100','{}','2023-02-01','2023-02-01');
+  db.close();const original=fs.readFileSync(legacy);
+  assert.equal(task(f.repo,{action:'start',ticket:'APP-100'}).task.nextStep,'Latest next');
+  assert.equal(task(f.repo,{action:'start',ticket:'APP-100'}).task.taskId,'shared');
+  const historical=task(f.repo,{action:'get',taskId:'old'}).task;
+  assert.equal(historical.status,'archived');assert.deepEqual(historical.decisions,['Keep previous detail']);
+  assert.equal(task(f.repo,{action:'list'}).total,2);
+  assert.deepEqual(fs.readFileSync(legacy),original);
+});
+test('migration preserves canonical keys colliding with an alias from another worktree',t=>{
+  const f=fixture(t),other=worktree(f,'migration-branch');
+  for(const [root,key,txt,alias] of [[f.root,'original','Original fact','shared'],[other,'shared','Different fact',null]]) {
+    const dir=path.join(root,'.devctx');fs.mkdirSync(dir);
+    const db=new DatabaseSync(path.join(dir,'state.sqlite'));
+    db.exec('CREATE TABLE project_knowledge(key,kind,text,outcome,status,evidence,files_json,fingerprints_json,revision,recorded_at,updated_at); CREATE TABLE project_knowledge_aliases(alias_key,canonical_key)');
+    db.prepare('INSERT INTO project_knowledge VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(key,'reported_knowledge',txt,'worked','active','evidence','[]','{}',1,'2023-01-01','2023-01-01');
+    if(alias)db.prepare('INSERT INTO project_knowledge_aliases VALUES (?,?)').run(alias,key);
+    db.close();
+  }
+  const entries=memory(repository(f.root),{action:'list'}).entries;
+  assert.equal(entries.length,2);
+  const second=entries.find(e=>e.text==='Different fact');
+  assert.ok(second.key.startsWith('shared:legacy:'));
+  assert.equal(get(f.repo,'shared').entry.text,'Original fact');
+  assert.equal(get(f.repo,second.key).entry.text,'Different fact');
+});
+test('invalid legacy snapshots roll back the entire import, preserving sources and permitting repair',t=>{
+  const f=fixture(t),dir=path.join(f.root,'.devctx');fs.mkdirSync(dir);
+  const legacy=path.join(dir,'state.sqlite'),db=new DatabaseSync(legacy);
+  db.exec('CREATE TABLE sessions(session_id,task_id,goal,status,next_step,branch_name,snapshot_json,created_at,updated_at)');
+  const insert=db.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?)');
+  insert.run('good','good','APP-200 valid','in_progress','Next','main','{}','2023-01-01','2023-02-01');
+  insert.run('bad','bad','APP-201 invalid','in_progress','Next','main','invalid JSON','2023-01-01','2023-01-01');
+  db.close();const original=fs.readFileSync(legacy);
+  assert.throws(()=>task(f.repo,{action:'list'}),/JSON/);
+  assert.deepEqual(fs.readFileSync(legacy),original);
+  const target=new DatabaseSync(f.repo.stateFile,{readOnly:true});
+  assert.equal(target.prepare("SELECT count(*) n FROM sqlite_master WHERE name='tasks'").get().n,0);target.close();
+  const repaired=new DatabaseSync(legacy);repaired.prepare("UPDATE sessions SET snapshot_json='{}' WHERE session_id='bad'").run();repaired.close();
+  assert.equal(task(f.repo,{action:'list'}).total,2);
+  assert.equal(task(f.repo,{action:'list'}).total,2);
+  assert.equal(openStore(f.repo,'project',db=>db.prepare('SELECT count(*) n FROM imports').get().n),1);
+});
+test('all memory read paths flag contradictory notes; aliases are searchable and casing is not deduplicated',t=>{
+  const {repo}=fixture(t);
+  learn(repo,'allow','Use fake timers with flaky clock specs.',{symbols:['useTimer']});
+  learn(repo,'different-name','Use fake timers with flaky clock specs.',{symbols:['useTimer']});
+  learn(repo,'deny','Do not use fake timers with flaky clock specs.',{symbols:['useTimer'],outcome:'failed'});
+  assert.equal(memory(repo,{action:'search',query:'different-name'}).entries[0].key,'allow');
+  assert.equal(memory(repo,{action:'list',outcome:'worked'}).entries[0].recommendation,'recheck');
+  assert.equal(get(repo,'allow').entry.recommendation,'recheck');
+  learn(repo,'upper','Set mode to ENABLED.');learn(repo,'lower','Set mode to enabled.');
+  assert.notEqual(get(repo,'upper').entry.key,get(repo,'lower').entry.key);
+});
+test('memory linked to passing historical evidence becomes recheck after snapshot changes; failed proof cannot support worked',t=>{
+  const f=fixture(t),a=start(f.repo,'Evidence');
+  const record=exitCode=>task(f.repo,{action:'record_test',taskId:a.taskId,test:{command:'npm test',exitCode,counts:{total:1,executed:1,passed:exitCode?0:1,failed:exitCode?1:0}}}).evidence;
+  const failed=record(1),passed=record(0);
+  assert.throws(()=>learn(f.repo,'bad-proof','Use fake timers',{evidenceId:failed.id}),/non-passing/);
+  learn(f.repo,'good-proof','Use fake timers',{evidenceId:passed.id});
+  assert.equal(get(f.repo,'good-proof').entry.linkedEvidence.verification,'declared_not_observed');
+  assert.equal(get(f.repo,'good-proof').entry.recommendation,'candidate');
+  fs.writeFileSync(path.join(f.root,'untracked-config.json'),'{}');
+  assert.equal(get(f.repo,'good-proof').entry.freshness,'unchanged_files');
+  assert.equal(get(f.repo,'good-proof').entry.linkedEvidence.freshness,'stale');
+  assert.equal(get(f.repo,'good-proof').entry.recommendation,'recheck');
+  assert.equal(memory(f.repo,{action:'list'}).entries[0].recommendation,'recheck');
+});
+test('technical bilingual retrieval distinguishes discounts, rounding, and timezones',t=>{
+  const {repo}=fixture(t);
+  learn(repo,'discount-round','Round discounts before serializing decimal currency amounts.');
+  learn(repo,'date-timezone','Normalize invoice date timezone before pagination.',{files:[]});
+  assert.equal(memory(repo,{action:'search',query:'redondeo descuentos'}).entries[0].key,'discount-round');
+  assert.equal(memory(repo,{action:'search',query:'fecha factura zona horaria'}).entries[0].key,'date-timezone');
+  assert.equal(memory(repo,{action:'search',query:'autenticacion permisos'}).total,0);
+});
+test('client failure event is recorded as failed even with missing exit code',async t=>{
+  const f=fixture(t),{handleHook}=await import('../src/core/hooks.js');
+  const hook=(event,extra)=>handleHook(repository(f.root),{session_id:'failure',hook_event_name:event,...extra});
+  hook('UserPromptSubmit',{prompt:'FRONT-400'});
+  hook('PostToolUseFailure',{tool_name:'Bash',tool_input:{command:'npm test'},error:'Test command failed to execute'});
+  const a=task(f.repo,{action:'start',ticket:'FRONT-400'}).task;
+  const proof=task(f.repo,{action:'evidence',taskId:a.taskId}).evidence[0];
+  assert.equal(proof.status,'failed');assert.equal(proof.exitCode,null);assert.equal(proof.clientFailureEvent,true);
+});
+test('SIGKILL during an uncommitted checkpoint keeps the earlier durable task and memory', {timeout:15000},async t=>{
+  const f=fixture(t),a=save(f.repo,start(f.repo,'Crash safe'),{nextStep:'Committed step'});
+  learn(f.repo,'durable','An earlier durable lesson');
+  const {spawn}=await import('node:child_process');
+  const moduleUrl=new URL('../src/core/database.js',import.meta.url).href;
+  const child=spawn(process.execPath,['--input-type=module','-e',`
+    import {openStore} from ${JSON.stringify(moduleUrl)};
+    openStore(${JSON.stringify(f.repo)},'project',db=>{
+      db.prepare('UPDATE tasks SET revision=999 WHERE id=?').run(${JSON.stringify(a.taskId)});
+      db.prepare('DELETE FROM memory').run();
+      process.stdout.write('transaction open\\n');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,30000);
+    });
+  `],{stdio:['ignore','pipe','pipe']});
+  t.after(()=>child.kill('SIGKILL'));
+  const ready=await once(child.stdout,'data');assert.match(String(ready[0]),/transaction open/);
+  const exit=once(child,'exit');child.kill('SIGKILL');await exit;
+  const restored=task(f.repo,{action:'get',taskId:a.taskId});
+  assert.equal(restored.task.revision,a.revision);assert.equal(restored.task.nextStep,'Committed step');
+  assert.equal(get(f.repo,'durable').entry.text,'An earlier durable lesson');
+  assert.equal(openStore(f.repo,'project',db=>db.prepare('PRAGMA integrity_check').get().integrity_check),'ok');
+  assert.equal(openStore(f.repo,'project',db=>db.prepare('PRAGMA foreign_key_check').all()).length,0);
+});
+test('hook process has an external deadline even when a legacy SQLite reader is blocked', {timeout:15000},t=>{
+  const f=fixture(t),dir=path.join(f.root,'.devctx');fs.mkdirSync(dir);
+  const legacy=new DatabaseSync(path.join(dir,'state.sqlite'));
+  legacy.exec('CREATE TABLE sessions(session_id); BEGIN EXCLUSIVE');
+  try{
+    const begin=Date.now();
+    const result=spawnSync(process.execPath,[path.join(packageRoot,'scripts','claude-hook.js')],{
+      input:JSON.stringify({cwd:f.root,session_id:'blocked',hook_event_name:'UserPromptSubmit',prompt:'FRONT-500'}),encoding:'utf8',timeout:7000,
+    });
+    assert.equal(result.status,0);assert.equal(result.stdout,'');
+    assert.ok(Date.now()-begin<6000,'Hook must return before its client timeout');
+  }finally{legacy.exec('ROLLBACK');legacy.close();}
+  assert.equal(task(f.repo,{action:'list'}).total,0);
+});
+test('similar but unrelated per-file knowledge does not create contradictions',t=>{
+  const f=fixture(t);
+  fs.writeFileSync(path.join(f.root,'discount.js'),'export const discount=1');
+  learn(f.repo,'timer-use','Use cached configuration for the hook.',{files:['timer.js']});
+  const result=learn(f.repo,'discount-no','Do not use cached configuration for the hook.',{files:['discount.js'],outcome:'failed'});
+  assert.equal(result.possibleRelated.length,0);
+  assert.equal(get(f.repo,'timer-use').entry.recommendation,'candidate');
+});
+test('managed client config selects its actual linked worktree but never an unrelated repository',t=>{
+  const f=fixture(t),other=worktree(f,'feature-FRONT-777'),unrelated=fixture(t);
+  const script=path.join(packageRoot,'scripts','init-clients.js');
+  execFileSync(process.execPath,[script,'--target',f.root,'--clients','all']);
+  const config=JSON.parse(fs.readFileSync(path.join(f.root,'.mcp.json'),'utf8'));
+  assert.equal(config.mcpServers.devctx.env.DEVCTX_PREFER_CWD_WORKTREE,'true');
+  assert.match(fs.readFileSync(path.join(f.root,'.codex/config.toml'),'utf8'),/--prefer-cwd-worktree/);
+  const run=cwd=>JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',
+    `import {repository} from ${JSON.stringify(new URL('../src/core/repository.js',import.meta.url).href)}; console.log(JSON.stringify(repository()));`],
+    {cwd,encoding:'utf8',env:{...process.env,...config.mcpServers.devctx.env}}));
+  assert.equal(run(other).root,other);
+  assert.equal(run(other).stateFile,f.repo.stateFile);
+  assert.equal(run(unrelated.root).root,f.root);
+  assert.equal(run(unrelated.root).stateFile,f.repo.stateFile);
+});
+test('doctor distinguishes unsupported schema from healthy without modifying database',t=>{
+  const f=fixture(t);
+  openStore(f.repo,'project',()=>{});
+  const script=path.join(packageRoot,'scripts','doctor-state.js');
+  const inspect=()=>JSON.parse(execFileSync(process.execPath,[script],{cwd:f.root,encoding:'utf8'}));
+  assert.equal(inspect().project.status,'healthy');
+  const db=new DatabaseSync(f.repo.stateFile);
+  db.exec("UPDATE meta SET value='99' WHERE key='schema'");db.close();
+  const original=fs.readFileSync(f.repo.stateFile);
+  assert.equal(inspect().project.status,'unsupported_schema');
+  assert.deepEqual(fs.readFileSync(f.repo.stateFile),original);
+});
+test('common technical labels do not masquerade as ticket identifiers',t=>{
+  const {repo}=fixture(t);
+  const a=task(repo,{action:'start',goal:'Fix UTF-8 conversion and SHA-256 in FRONT-800'}).task;
+  assert.equal(a.ticket,'FRONT-800');
+  assert.equal(task(repo,{action:'start',goal:'Continuar FRONT-800 con HTTP-2'}).task.taskId,a.taskId);
+  assert.throws(()=>task(repo,{action:'start',branch:'fix-FRONT-801',goal:'Continue FRONT-800'}),/Multiple ticket/);
+  assert.throws(()=>task(repo,{action:'start',goal:'Fix UTF-8'}),/Shared\/default branch/);
+});

@@ -34,9 +34,9 @@ Shared/default branches require a ticket or explicit task ID. Prose similarity i
 
 ## Automatic hooks
 
-`smart-context-init --target . --clients claude` installs non-blocking Claude Code hooks including task resume, edit warnings, file/commit observation and recognized native test results. The hook never forces an MCP call or changes tool permissions. It receives only client-reported events. Test commands without an explicit exit code are marked incomplete, not proven passed. Changing branches pauses automatic attribution to the previous ticket until the new task is identified. Known failed approaches and explicit traps take precedence over newer ordinary notes.
+`smart-context-init --target . --clients claude` installs non-blocking Claude Code hooks including task resume, edit warnings, file/commit observation and recognized native test results. The hook never forces an MCP call or changes tool permissions. An external watchdog bounds the worker even when synchronous SQLite or Git operations stall; timed-out hooks fail open. Ambiguous multi-ticket prompts pause automatic attribution until a ticket is selected. It receives only client-reported events. Test commands without an explicit exit code are marked incomplete, not proven passed. Changing branches pauses automatic attribution to the previous ticket until the new task is identified. Known failed approaches and explicit traps take precedence over newer ordinary notes.
 
-Codex, Cursor and Qwen receive the MCP configuration and lightweight instructions; universal native-event interception is **not** possible through MCP alone. Other clients can use the standard MCP server with environment variable `DEVCTX_PROJECT_ROOT`. Manual checkpointing and test registration remain available. No automatic extraction of semantic decisions from private chat transcripts. The hook cannot guarantee capture of arbitrary shell edits, unusual test commands, external executions or events not delivered by the client.
+Codex, Cursor and Qwen receive the MCP configuration and lightweight instructions; universal native-event interception is **not** possible through MCP alone. Managed configurations prefer the actual launch worktree only if Git proves it belongs to the configured repository; otherwise they keep the configured root. Other clients can use the standard MCP server with environment variable `DEVCTX_PROJECT_ROOT`. Manual checkpointing and test registration remain available. No automatic extraction of semantic decisions from private chat transcripts. The hook cannot guarantee capture of arbitrary shell edits, unusual test commands, external executions or events not delivered by the client.
 
 `smart-context-init --target . --clients all --check` reports outdated managed files. Re-run after upgrading from 2.7; old managed hook commands are replaced without removing unrelated hooks. Review client files before committing.
 
@@ -44,7 +44,7 @@ Codex, Cursor and Qwen receive the MCP configuration and lightweight instruction
 
 One SQLite memory database per Git repository, stored under its **Git common directory** at `devctx/memory-2.8.sqlite`. Linked worktrees share it. Concurrent startup uses bounded SQLite lock retries before the transaction begins; stale revisions are rejected and writes are never replayed. Non-Git directories use `.devctx/memory-2.8.sqlite`. Keep the database local and private.
 
-The first use imports existing 2.7 task snapshots, explicit knowledge, revisions, aliases and available test evidence from legacy state files in existing worktrees; sources are untouched. Routine checkpoint-derived lessons stay in the legacy database instead of being promoted as new durable facts. Conflicts preserve separate records. The old database remains available for rollback; 2.7 and 2.8 do not synchronize their subsequent writes.
+The first use imports existing 2.7 task snapshots, explicit knowledge, revisions, aliases and available test evidence from legacy state files in existing worktrees; sources are untouched. Routine checkpoint-derived lessons stay in the legacy database instead of being promoted as new durable facts. Conflicts preserve separate records, including colliding aliases. Older snapshots of the same legacy task remain explicitly accessible as archived records; ticket resume uses the latest snapshot. An unsuccessful migration rolls back atomically. The old database remains available for rollback; 2.7 and 2.8 do not synchronize their subsequent writes.
 
 ```bash
 smart-context-doctor
@@ -53,7 +53,7 @@ smart-context-doctor --migrate
 
 Set `DEVCTX_GLOBAL_MEMORY=true` to opt in to cross-repository knowledge via the same `smart_memory` tool with `scope="global"`. Old globally scoped notes migrate to the global store; project-specific entries migrate only when their original path matches the repository/worktree. Global notes never contain repository-relative file references. Review legacy import reports before removing any old source files.
 
-Memory does not expire merely because it is old. Exact duplicates alias to an existing key; revisions are retained until an explicit deletion. Possible paraphrases and contradictions are flagged, not automatically merged. Search uses local lexical weighting, a limited bilingual technical vocabulary and exact file/symbol matching, not general semantic translation. File hashes detect changed evidence; unchanged files are not proof that a solution works today.
+Memory does not expire merely because it is old. Exact text duplicates alias to an existing key (case-sensitive technical content is preserved); aliases are searchable. Revisions are retained until an explicit deletion. Possible paraphrases and contradictions are flagged, not automatically merged. Search uses local lexical weighting, a limited bilingual technical vocabulary and exact file/symbol matching, not general semantic translation. All read paths flag possible contradictions consistently. A linked non-passing test cannot support a worked lesson; stale linked evidence downgrades a recommendation to recheck. File hashes detect changed evidence; unchanged files are not proof that a solution works today.
 
 ## Optional navigation (experimental)
 
@@ -65,10 +65,11 @@ Run `smart-context-navigation` as a separate MCP server if the agent needs the l
 npm ci
 npm test
 npm run test:core
+npm run eval:reliability
 npm run eval:navigation
 ```
 
-Core tests use temporary repositories, linked worktrees, isolated databases and actual MCP stdio clients. They cover ticket resume, multilingual prompts with stable identity, reset, closing questions, one-datum writes, concurrency, migration, test evidence and synthetic hook events. Real client and five-ticket field validation are a separate acceptance step.
+Core tests use temporary repositories, linked worktrees, isolated databases and actual MCP stdio clients. They cover ticket resume, multilingual prompts with stable identity, reset, closing questions, one-datum writes, concurrency, migration, test evidence and synthetic hook events. The reliability evaluation simulates 100 tickets, 500 logical ticket sessions, 25 independent MCP servers and five worktrees, with real smoke-test executions, aged records and changed/deleted files. Regression tests also kill a process during an uncommitted transaction. Real agent conversations and native hook delivery remain a separate acceptance step.
 
 The 2.7 source and documentation are available in Git history. 2.8 intentionally removes the old public API; pin `smart-context-mcp@2.7.0` if you need it.
 

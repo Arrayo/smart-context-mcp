@@ -11,8 +11,19 @@ export const git = (root, args) => execFileSync('git', args, {
   stdio: ['ignore', 'pipe', 'ignore'],
 });
 const tryGit = (root, args) => { try { return git(root, args).trim(); } catch { return null; } };
-export const repository = (start = projectRoot) => {
-  const workingRoot = fs.realpathSync(start);
+export const repository = (start) => {
+  let workingRoot=fs.realpathSync(start??projectRoot);
+  // A managed project config can travel with a linked worktree. Prefer
+  // its launch directory only when Git proves it is the same repository;
+  // an unrelated CWD must never redirect the configured project's memory.
+  if(start===undefined&&(process.argv.includes('--prefer-cwd-worktree')||process.env.DEVCTX_PREFER_CWD_WORKTREE==='true')) {
+    const cwd=fs.realpathSync(process.cwd());
+    if(cwd!==workingRoot) {
+      const configuredCommon=tryGit(workingRoot,['rev-parse','--path-format=absolute','--git-common-dir']);
+      const currentCommon=tryGit(cwd,['rev-parse','--path-format=absolute','--git-common-dir']);
+      if(configuredCommon&&currentCommon&&fs.realpathSync(configuredCommon)===fs.realpathSync(currentCommon))workingRoot=cwd;
+    }
+  }
   const top = tryGit(workingRoot, ['rev-parse', '--show-toplevel']);
   if(!top) {
     for(let candidate=workingRoot;;candidate=path.dirname(candidate)) {

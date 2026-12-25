@@ -21,18 +21,18 @@ export const listEvidence=(db,repo,{taskId,offset=0,limit=8}={})=>{
   const current=rows.length?snapshotWorkingTree(repo.root):null;
   return {evidence:rows.map(row=>evidenceView(row,repo,current)),total,nextOffset:offset+limit<total?offset+limit:null};
 };
-export const recordEvidence=(db,repo,taskId,args,{observed=false}={})=>{
+export const recordEvidence=(db,repo,taskId,args,{observed=false,observedFailure=false}={})=>{
   if(!args.command?.trim()) throw new Error('Test command is required.');
   if(!Number.isInteger(args.exitCode)&&!observed) throw new Error('Test exit code is required.');
   const counts=args.output?parseTestCounts(args.output):args.counts||{executed:null,passed:null,failed:null,total:null};
   if(args.counts&&args.output) throw new Error('Provide either output or counts, not both.');
   if(args.counts&&(counts.executed>counts.total||counts.executed!==counts.passed+counts.failed)) throw new Error('Test counts are inconsistent.');
-  const status=summarizeTestRun(args.exitCode,counts).status;
+  const status=observedFailure?'failed':summarizeTestRun(args.exitCode,counts).status;
   const snapshot=snapshotWorkingTree(repo.root);
   const commit=args.commit||repo.head;
   const body={command:clean(args.command),exitCode:args.exitCode??null,counts,status,commit,branch:repo.branch,
     files:[...new Set((args.files||[]).map(file=>safeRelative(repo.root,file)))],
-    provenance:observed?'client_observed':'agent_declared',snapshot:commit&&commit===repo.head?snapshot:undefined,
+    provenance:observed?'client_observed':'agent_declared',...(observedFailure?{clientFailureEvent:true}:{}),snapshot:commit&&commit===repo.head?snapshot:undefined,
     note:observed?'Execution reported by client hook; snapshot at observation only, no pre-run proof.':'External execution was declared by the agent. Snapshot captured when recording, not when tests ran.'};
   const id=args.evidenceId||randomUUID();
   const existing=db.prepare('SELECT * FROM evidence WHERE id=?').get(id);

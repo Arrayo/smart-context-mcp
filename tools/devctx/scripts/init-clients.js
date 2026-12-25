@@ -38,7 +38,7 @@ const remove=(relative,expected)=>{
 };
 const readJson=file=>JSON.parse(read(path.join(root,file))||'{}');
 const writeJson=(file,object)=>write(file,JSON.stringify(object,null,2)+'\n');
-const config={command:options.command,args:options.args,env:{DEVCTX_PROJECT_ROOT:root}};
+const config={command:options.command,args:options.args,env:{DEVCTX_PROJECT_ROOT:root,DEVCTX_PREFER_CWD_WORKTREE:'true'}};
 const configureJson=(relative)=>{
   const data=readJson(relative);
   data.mcpServers??={};
@@ -76,7 +76,7 @@ const codex=()=>{
   const relative='.codex/config.toml',old=read(path.join(root,relative));
   const header='[mcp_servers.'+options.name+']';
   const lines=old.split('\n'),out=[];let inside=false,found=false;
-  const args=[...config.args,'--project-root',root];
+  const args=[...config.args,'--project-root',root,'--prefer-cwd-worktree'];
   for(const line of lines){
     const trimmed=line.trim();
     if(trimmed===header){

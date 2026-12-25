@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { digest, git, safeRelative } from './repository.js';
 import { openStore, now } from './database.js';
-import { inferredTicket, applyTaskOperation } from './task.js';
+import { inferredTicket, inferredTickets, applyTaskOperation } from './task.js';
 import { fileWarnings } from './memory.js';
 import { recordEvidence } from './verification.js';
 import { clean } from './text.js';
@@ -58,14 +58,20 @@ export const handleHook=(repo,input)=>{
   if(!input.session_id)return null;
   const event=input.hook_event_name,key=keyFor(input);
   if(event==='UserPromptSubmit'||event==='SessionStart') {
-    const explicitTicket=inferredTicket(String(input.prompt||'').slice(0,250));
+    const prompt=String(input.prompt||'');
+    const ambiguous=inferredTickets(prompt).length>1 || (!inferredTicket(prompt)&&inferredTickets(repo.branch).length>1);
+    const explicitTicket=inferredTicket(prompt);
     const ticket=explicitTicket||inferredTicket(repo.branch);
     const namedBranch=repo.branch&&!/^(main|master|develop|development|trunk|HEAD)$/i.test(repo.branch);
-    if(!ticket&&!namedBranch&&!fs.existsSync(repo.stateFile))return null;
+    if(!ambiguous&&!ticket&&!namedBranch&&!fs.existsSync(repo.stateFile))return null;
     // Bind the client and resolve/create its task in a single transaction. If
     // either step fails, the previous binding and task state remain unchanged.
     return openStore(repo,'project',db=>{
       const previous=bindingRow(db,key),existing=previous?.task_id;
+      if(ambiguous) {
+        db.prepare('DELETE FROM client_bindings WHERE client_key=?').run(key);
+        return 'DevCtx: multiple ticket keys; choose one explicitly. Automatic attribution paused.';
+      }
       const branchChanged=!!previous&&previous.branch!==repo.branch;
       if(ticket&&existing&&!explicitTicket&&!branchChanged&&event==='UserPromptSubmit')return null;
       let result;
@@ -127,7 +133,7 @@ export const handleHook=(repo,input)=>{
         const output=typeof response==='string'?response:[response?.stdout,response?.stderr,response?.output].filter(x=>typeof x==='string').join('\n');
         const evidenceId=input.tool_use_id?'hook:'+digest(key+input.tool_use_id):undefined;
         if(!evidenceId||!db.prepare('SELECT 1 FROM evidence WHERE id=?').get(evidenceId))
-          recordEvidence(db,repo,id,{command,exitCode,output:output.slice(-1000000),evidenceId},{observed:true});
+          recordEvidence(db,repo,id,{command,exitCode,output:output.slice(-1000000),evidenceId},{observed:true,observedFailure:event==='PostToolUseFailure'});
       }
     }
     return null;

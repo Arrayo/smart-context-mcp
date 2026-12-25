@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { openStore, json, parse, now } from './database.js';
-import { clean, words, normalizedKey } from './text.js';
+import { clean, words, normalizedKey, inferredTicket, inferredTickets } from './text.js';
 import { safeRelative, git } from './repository.js';
 import { applyMemoryOperation } from './memory.js';
 import { listEvidence, recordEvidence } from './verification.js';
@@ -11,7 +11,8 @@ const brief = row => ({taskId:row.id,ticket:row.ticket,branch:row.branch,goal:ro
 const view = row => ({...stateOf(row),...brief(row),createdAt:row.created});
 const rows = db => db.prepare('SELECT * FROM tasks ORDER BY updated DESC,id').all();
 const check = (row,revision) => {if(!row) throw new Error('Task not found. Use start or list.'); if(revision!==row.revision) throw new Error('Task revision conflict: expectedRevision='+row.revision+' for '+row.id+'. Read the task first.');};
-export const inferredTicket = text => String(text||'').match(/\b[A-Z][A-Z0-9]{1,14}-\d+\b/i)?.[0]?.toUpperCase()||null;
+export { inferredTicket, inferredTickets } from './text.js';
+const ticketFor=(repo,args)=>args.ticket?.toUpperCase()||inferredTicket(args.branch)||inferredTicket(args.goal)||inferredTicket(args.branch||repo.branch);
 export const capture = repo => {
   if(!repo.commonDir) return {branch:null,commit:null,changedFiles:[],gitAvailable:false};
   try {
@@ -31,9 +32,9 @@ const applyUpdate=(repo,old,update={})=>{
 };
 const exactTask=(db,repo,args)=>{
   if(args.taskId) return get(db,args.taskId)?[get(db,args.taskId)]:[];
-  const ticket=args.ticket?.toUpperCase()||inferredTicket(args.goal)||inferredTicket(repo.branch);
+  const ticket=ticketFor(repo,args);
   const branch=args.branch||repo.branch;
-  const candidates=rows(db);
+  const candidates=rows(db).filter(row=>!stateOf(row).legacySuperseded);
   if(ticket) return candidates.filter(row=>row.ticket===ticket);
   if(branch&&!/^(main|master|develop|development|trunk|HEAD)$/i.test(branch)) return candidates.filter(row=>row.branch===branch);
   // Never identify a task using similar or identical prose. Shared branches need a ticket or explicit task ID.
@@ -61,16 +62,19 @@ export const applyTaskOperation=(db,repo,args)=>{
     return {success:true,tasks:selected.slice(offset,offset+limit).map(brief),total:selected.length,nextOffset:offset+limit<selected.length?offset+limit:null};
   }
   if(action==='start') {
+    if(!args.taskId&&!args.ticket&&(inferredTickets(args.goal).length>1||inferredTickets(args.branch||(!inferredTicket(args.goal)?repo.branch:null)).length>1||
+      (inferredTicket(args.branch)&&inferredTicket(args.goal)&&inferredTicket(args.branch)!==inferredTicket(args.goal))))
+      throw new Error('Multiple ticket keys found. Specify ticket or taskId explicitly.');
     const matches=exactTask(db,repo,args);
     if(matches.length>1) return {success:false,error:'Multiple tasks match. Choose taskId explicitly.',candidates:matches.map(brief)};
     if(matches.length===1&&!args.newTask) return {...taskResponse(db,repo,matches[0]),resumed:true};
     if(args.taskId&&!args.newTask) throw new Error('Task ID not found; no replacement was created.');
     if(!args.goal?.trim()) throw new Error('Provide a goal to create a task, or an existing taskId/ticket.');
-    if(!args.taskId&&!args.ticket&&!inferredTicket(args.goal)&&!inferredTicket(repo.branch)&&(! (args.branch||repo.branch) || /^(main|master|develop|development|trunk|HEAD)$/i.test(args.branch||repo.branch))) throw new Error('Shared/default branch: specify a ticket, or create an explicit taskId with newTask:true.');
-    if(matches.length&&args.newTask&&(args.ticket||inferredTicket(args.goal)||inferredTicket(repo.branch))) throw new Error('Ticket already exists. Resume the task instead.');
-    const ticket=args.ticket?.toUpperCase()||inferredTicket(args.goal)||inferredTicket(repo.branch);
-    if(ticket&&db.prepare('SELECT 1 FROM tasks WHERE ticket=?').get(ticket))throw new Error('Ticket already exists; choose the persisted task ID.');
-    if(!ticket&&(args.branch||repo.branch)&&!/^(main|master|develop|development|trunk|HEAD)$/i.test(args.branch||repo.branch)&&db.prepare('SELECT 1 FROM tasks WHERE branch=? AND ticket IS NULL').get(args.branch||repo.branch))throw new Error('Branch already identifies a task. Use its task ID or a distinct ticket.');
+    if(!args.taskId&&!ticketFor(repo,args)&&(! (args.branch||repo.branch) || /^(main|master|develop|development|trunk|HEAD)$/i.test(args.branch||repo.branch))) throw new Error('Shared/default branch: specify a ticket, or create an explicit taskId with newTask:true.');
+    if(matches.length&&args.newTask&&ticketFor(repo,args)) throw new Error('Ticket already exists. Resume the task instead.');
+    const ticket=ticketFor(repo,args);
+    if(ticket&&db.prepare("SELECT 1 FROM tasks WHERE ticket=? AND COALESCE(json_extract(state,'$.legacySuperseded'),0)=0").get(ticket))throw new Error('Ticket already exists; choose the persisted task ID.');
+    if(!ticket&&(args.branch||repo.branch)&&!/^(main|master|develop|development|trunk|HEAD)$/i.test(args.branch||repo.branch)&&db.prepare("SELECT 1 FROM tasks WHERE branch=? AND ticket IS NULL AND COALESCE(json_extract(state,'$.legacySuperseded'),0)=0").get(args.branch||repo.branch))throw new Error('Branch already identifies a task. Use its task ID or a distinct ticket.');
     const id=args.taskId||('task:'+ (ticket?normalizedKey(ticket)+':':'') +randomUUID());
     if(get(db,id)) throw new Error('Task ID already exists.');
     const at=now(), goal=clean(args.goal);

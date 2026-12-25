@@ -1,11 +1,13 @@
 import { openStore, json, parse, now } from './database.js';
 import { fingerprintFiles, safeRelative, digest } from './repository.js';
 import { clean, normal, words, similarity, negated } from './text.js';
+import { evidenceView } from './verification.js';
 
 const rowBody = row => parse(row.body);
 const canonical = (db,id) => db.prepare('SELECT id FROM aliases WHERE alias=?').get(id)?.id || id;
 const getRow = (db,id) => db.prepare('SELECT * FROM memory WHERE id=?').get(canonical(db,id));
-const contentIdentity = body => json([normal(body.text),body.outcome,body.files || [],body.symbols||[]]);
+// Code identifiers, literals and casing can carry technical meaning. Only exact text deduplicates.
+const contentIdentity = body => json([body.text,body.outcome,body.files || [],body.symbols||[]]);
 const allRows = db => db.prepare('SELECT * FROM memory ORDER BY updated DESC,id').all();
 const decorate = (row,repo,scope) => {
   const body=rowBody(row), files=body.files || [];
@@ -23,18 +25,27 @@ const related = (rows,body,key) => rows.filter(row=>row.id!==key).map(row=>{
   const score=similarity(body.text,other.text);
   const sameSymbol=(body.symbols||[]).some(s=>(other.symbols||[]).includes(s));
   const sharedFile=(body.files||[]).some(f=>(other.files||[]).includes(f));
-  const contradiction=(negated(body.text)!==negated(other.text) || (['worked','failed'].includes(body.outcome)&&['worked','failed'].includes(other.outcome)&&body.outcome!==other.outcome)) &&
+  // Similar descriptions of different repository-local files are not by
+  // themselves evidence of a contradiction. A shared symbol can connect files.
+  const disjoint=(body.files||[]).length&&(other.files||[]).length&&!sharedFile&&!sameSymbol;
+  const contradiction=!disjoint&&(negated(body.text)!==negated(other.text) || (['worked','failed'].includes(body.outcome)&&['worked','failed'].includes(other.outcome)&&body.outcome!==other.outcome)) &&
     (score>=0.45 || (sameSymbol&&score>=0.2));
-  return {key:row.id,revision:row.revision,score,possibleContradiction:contradiction,status:other.status,outcome:other.outcome,sharedFile,sameSymbol};
-}).filter(hit=>hit.score>=0.55 || hit.possibleContradiction || (hit.sameSymbol&&hit.score>=0.25))
+  return {key:row.id,revision:row.revision,score,possibleContradiction:contradiction,status:other.status,outcome:other.outcome,sharedFile,sameSymbol,disjoint:!!disjoint};
+}).filter(hit=>!hit.disjoint&&(hit.score>=0.55 || hit.possibleContradiction || (hit.sameSymbol&&hit.score>=0.25)))
   .sort((a,b)=>Number(b.possibleContradiction)-Number(a.possibleContradiction)||b.score-a.score).slice(0,8);
 
 // Safety checks must see active contradictory lessons even when the caller filters results.
 const conflictsFor = (rows,body,key) => related(rows.filter(row=>rowBody(row).status==='active'),body,key).filter(hit=>hit.possibleContradiction);
-const decorateRecall = (row,repo,scope,all) => {
+const decorateRecall = (db,row,repo,scope,all) => {
   const entry=decorate(row,repo,scope);
   const conflicts=conflictsFor(all,rowBody(row),row.id);
   if(conflicts.length && entry.recommendation==='candidate') entry.recommendation='recheck';
+  if(entry.evidenceId) {
+    const proof=db.prepare('SELECT * FROM evidence WHERE id=?').get(entry.evidenceId);
+    const evidence=proof?evidenceView(proof,repo):null;
+    entry.linkedEvidence=evidence?{id:evidence.id,status:evidence.status,freshness:evidence.freshness,verification:evidence.verification}:{status:'missing'};
+    if(entry.recommendation==='candidate'&&(!evidence||evidence.status!=='passed'||evidence.freshness!=='same_snapshot'))entry.recommendation='recheck';
+  }
   return {...entry,...(conflicts.length?{possibleContradictions:conflicts}:{})};
 };
 
@@ -48,12 +59,12 @@ export const fileWarnings = (db,repo,files,limit=2) => {
   const known=({body})=>body.status==='invalidated'||body.outcome==='failed'?2:
     body.tags?.some(tag=>/^(pitfall|trap|gotcha|trampa)$/i.test(tag))?1:0;
   const selected=matching.filter(item=>known(item)>0).sort((a,b)=>known(b)-known(a)).slice(0,limit)
-    .map(({row})=>decorateRecall(row,repo,'project',all));
+    .map(({row})=>decorateRecall(db,row,repo,'project',all));
   if(selected.length===limit)return selected;
   const stale=[];
   for(const item of matching) {
     if(known(item)>0)continue;
-    const entry=decorateRecall(item.row,repo,'project',all);
+    const entry=decorateRecall(db,item.row,repo,'project',all);
     if(entry.possibleContradictions?.length)selected.push(entry);
     else if(entry.freshness==='needs_review'&&stale.length<limit)stale.push(entry);
     if(selected.length===limit)break;
@@ -63,6 +74,7 @@ export const fileWarnings = (db,repo,files,limit=2) => {
 
 export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status,outcome,offset=0,limit=8,includeLegacy=true}={}) => {
   const terms=words(query);
+  const aliasTarget=query?db.prepare('SELECT id FROM aliases WHERE alias=?').get(query)?.id:null;
   const all=allRows(db);
   const rows=all.filter(row=>{
     const body=rowBody(row); return (status?body.status===status:body.status!=='deleted')&&(!outcome||body.outcome===outcome)&&(includeLegacy||!body.legacy);
@@ -75,12 +87,12 @@ export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status
     const matched=[...terms].filter(word=>doc.has(word));
     const exactFile=files.some(file=>(body.files||[]).includes(file));
     const exactSymbol=symbols.some(symbol=>(body.symbols||[]).includes(symbol));
-    const exactKey=query && normal(row.id)===normal(query);
+    const exactKey=query && (normal(row.id)===normal(query)||row.id===aliasTarget);
     const lexical=totalWeight?matched.reduce((sum,w)=>sum+weights.get(w),0)/totalWeight:0;
     const relevant=exactFile||exactSymbol||exactKey||(terms.size===1?matched.length===1:matched.length>=2&&lexical>=0.32);
     return {row,score:lexical+(exactFile?2:0)+(exactSymbol?3:0)+(exactKey?5:0),relevant};
   }).filter(hit=>hit.relevant).sort((a,b)=>b.score-a.score||b.row.updated.localeCompare(a.row.updated)||a.row.id.localeCompare(b.row.id));
-  const entries=ranked.slice(offset,offset+limit).map(hit=>({...decorateRecall(hit.row,repo,scope,all),score:Number(hit.score.toFixed(3))}));
+  const entries=ranked.slice(offset,offset+limit).map(hit=>({...decorateRecall(db,hit.row,repo,scope,all),score:Number(hit.score.toFixed(3))}));
   return {entries,total:ranked.length,nextOffset:offset+limit<ranked.length?offset+limit:null,retrieval:'lexical + technical bilingual aliases + exact file/symbol; not embedding semantics'};
 };
 const checkRevision = (row,revision) => {
@@ -94,16 +106,16 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
       return {success:true,...searchMemoryRows(db,repo,scope,{...args,files:(args.files||[]).map(file=>safeRelative(repo.root,file))})};
     }
     if(action==='list') {
-      const rows=allRows(db).filter(row=>(!args.status||rowBody(row).status===args.status)&&(!args.outcome||rowBody(row).outcome===args.outcome));
-      return {success:true,entries:rows.slice(offset,offset+limit).map(row=>decorate(row,repo,scope)),total:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null};
+      const all=allRows(db);
+      const rows=all.filter(row=>(!args.status||rowBody(row).status===args.status)&&(!args.outcome||rowBody(row).outcome===args.outcome));
+      return {success:true,entries:rows.slice(offset,offset+limit).map(row=>decorateRecall(db,row,repo,scope,all)),total:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null};
     }
     if(!key) throw new Error('A stable memory key is required.');
     const row=getRow(db,key);
     if(action==='get') {
       if(!row) return {success:false,error:'Memory key not found.'};
-      const conflicts=conflictsFor(allRows(db),rowBody(row),row.id);
-      const entry=decorate(row,repo,scope);
-      if(conflicts.length&&entry.recommendation==='candidate')entry.recommendation='recheck';
+      const entry=decorateRecall(db,row,repo,scope,allRows(db));
+      const conflicts=entry.possibleContradictions||[];
       const count=db.prepare('SELECT count(*) AS total FROM revisions WHERE id=?').get(row.id).total;
       return {success:true,entry,possibleContradictions:conflicts,aliases:db.prepare('SELECT alias FROM aliases WHERE id=?').all(row.id).map(a=>a.alias),aliasDetails:parse(db.prepare('SELECT details FROM aliases WHERE alias=?').get(key)?.details),
         history:db.prepare('SELECT revision,body FROM revisions WHERE id=? ORDER BY revision DESC LIMIT ? OFFSET ?').all(row.id,limit,offset).map(r=>({revision:r.revision,...parse(r.body)})),
@@ -136,6 +148,7 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
       if(scope==='global') throw new Error('Attach project evidence to project memory only.');
       const proof=db.prepare('SELECT body FROM evidence WHERE id=?').get(args.evidenceId);
       if(!proof) throw new Error('Evidence ID not found in this repository.');
+      if(body.outcome==='worked'&&parse(proof.body).status!=='passed')throw new Error('A worked lesson cannot cite a non-passing test as supporting evidence. Record the failed attempt or cite a passing run.');
       body.evidenceId=args.evidenceId;
     }
     if(row&&row.body===json(body)&&(expectedRevision===undefined||expectedRevision===row.revision)) return {success:true,key:row.id,revision:row.revision,unchanged:true};

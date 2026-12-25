@@ -54,7 +54,8 @@
     "test": "node --test --test-concurrency=1 ./tests/*.test.js",
     "test:core": "node --test ./tests/core-28.test.js",
     "eval:navigation": "node ./evals/harness.js --tool=both --strict",
-    "prepublishOnly": "npm test"
+    "prepublishOnly": "npm test",
+    "eval:reliability": "node ./evals/core-lifecycle.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

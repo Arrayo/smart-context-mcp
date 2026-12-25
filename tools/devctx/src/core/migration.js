@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { normal } from './text.js';
 import { digest } from './repository.js';
+import { inferredTicket } from './text.js';
 import { hashProjectPath } from '../global-memory/scrub.js';
 
 const parse = (text,fallback=null) => text == null ? fallback : JSON.parse(text);
@@ -10,7 +10,15 @@ const json = JSON.stringify;
 const timestamp = value => typeof value === 'number' ? new Date(value).toISOString() : value || new Date().toISOString();
 const table = (db,name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 const rows = (db,name) => table(db,name) ? db.prepare('SELECT * FROM '+name).all() : [];
-const importedKey = (db,tableName,id,source) => db.prepare('SELECT 1 FROM '+tableName+' WHERE id=?').get(id) ? id+':legacy:'+digest(source).slice(0,12) : id;
+const importedKey = (db,tableName,id,source) => {
+  const exists=key=>db.prepare('SELECT 1 FROM '+tableName+' WHERE id=?').get(key)||
+    (tableName==='memory'&&db.prepare('SELECT 1 FROM aliases WHERE alias=?').get(key));
+  if(!exists(id))return id;
+  const prefix=id+':legacy:'+digest(source).slice(0,12);
+  let candidate=prefix,index=1;
+  while(exists(candidate))candidate=prefix+':'+index++;
+  return candidate;
+};
 const withSource = (db,file,variant,read) => {
   if (!fs.existsSync(file)) return;
   const source=fs.realpathSync(file)+':'+variant;
@@ -37,16 +45,19 @@ const projectImport = (db, old, source,prefix='') => {
     // Keep every distinct old session recoverable; latest session receives the stable task ID.
     latestByTask.set(id,row.session_id);
   }
-  for(const row of rows(old,'sessions')) {
+  // Import the latest snapshot first so the stable ID stays with it.
+  const sessions=rows(old,'sessions').sort((a,b)=>String(b.updated_at).localeCompare(String(a.updated_at)));
+  for(const row of sessions) {
     const snapshot=parse(row.snapshot_json,{});
     const oldTask=row.task_id || row.session_id;
-    const originalId=latestByTask.get(oldTask)===row.session_id?oldTask:row.session_id;
+    const superseded=latestByTask.get(oldTask)!==row.session_id;
+    const originalId=superseded?row.session_id:oldTask;
     const id=importedKey(db,'tasks',originalId,source);
     const goal=row.goal || snapshot.goal || 'Imported task';
     const state={...snapshot,goal,status:row.status==='completed'?'completed':row.status==='blocked'?'blocked':'open',
       nextStep:row.next_step || snapshot.nextStep || '', questions:parse(row.unresolved_questions_json,snapshot.unresolvedQuestions||[]),
-      blockers:parse(row.blockers_json,snapshot.blockers||[]),files:(snapshot.files||snapshot.touchedFiles||[]).map(file=>prefix?path.posix.join(prefix,file):file),legacySessionId:row.session_id,legacy:true};
-    db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)').run(id,(goal+' '+(row.branch_name||'')).match(/\b[A-Z][A-Z0-9]{1,14}-\d+\b/i)?.[0]?.toUpperCase()||null,row.branch_name||snapshot.branchName||null,goal,json(state),1,timestamp(row.created_at),timestamp(row.updated_at));
+      blockers:parse(row.blockers_json,snapshot.blockers||[]),files:(snapshot.files||snapshot.touchedFiles||[]).map(file=>prefix?path.posix.join(prefix,file):file),legacySessionId:row.session_id,legacy:true,...(superseded?{legacySuperseded:true,legacyStatus:row.status,status:'archived'}:{})};
+    db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)').run(id,inferredTicket(row.branch_name||snapshot.branchName)||inferredTicket(goal),row.branch_name||snapshot.branchName||null,goal,json(state),1,timestamp(row.created_at),timestamp(row.updated_at));
     sessionMap.set(row.session_id,id);
   }
   const map=new Map();
@@ -63,7 +74,10 @@ const projectImport = (db, old, source,prefix='') => {
   }
   for(const row of rows(old,'project_knowledge_aliases')) {
     const id=map.get(row.canonical_key);
-    if(id && !db.prepare('SELECT 1 FROM memory WHERE id=?').get(row.alias_key)) db.prepare('INSERT OR IGNORE INTO aliases(alias,id,details) VALUES (?,?,?)').run(row.alias_key,id,row.original_json||null);
+    if(id) {
+      const alias=importedKey(db,'memory',row.alias_key,source);
+      db.prepare('INSERT INTO aliases(alias,id,details) VALUES (?,?,?)').run(alias,id,row.original_json||null);
+    }
   }
   let evidence=0;
   for(const row of rows(old,'project_test_evidence')) for(const side of ['latest_json','previous_json']) {
@@ -83,7 +97,7 @@ const globalImport = (db, old, source, repo, scope) => {
     if (scope==='global' ? !!row.project_hash : !hashes.has(row.project_hash)) continue;
     const body={text:row.content,outcome:'unverified',status:'active',evidence:'Imported from legacy memory; not independently verified.',files:[],fingerprints:{},tags:(()=>{try{const tags=parse(row.tags,[]);return Array.isArray(tags)?tags:[];}catch{return String(row.tags||'').split(',').filter(Boolean);}})(),legacy:true};
     const id=importedKey(db,'memory','legacy-global:'+row.id,source);
-    const duplicate=db.prepare('SELECT id,body FROM memory').all().find(existing=>{const current=parse(existing.body);return current.status==='active'&&current.outcome==='unverified'&&normal(current.text)===normal(body.text)&&!(current.files||[]).length;});
+    const duplicate=db.prepare('SELECT id,body FROM memory').all().find(existing=>{const current=parse(existing.body);return current.status==='active'&&current.outcome==='unverified'&&current.text===body.text&&!(current.files||[]).length;});
     if(duplicate)db.prepare('INSERT OR IGNORE INTO aliases(alias,id,details) VALUES (?,?,?)').run(id,duplicate.id,json(body));
     else db.prepare('INSERT INTO memory VALUES (?,?,?,?,?)').run(id,json(body),1,timestamp(row.created_at),timestamp(row.updated_at));
     count++;
