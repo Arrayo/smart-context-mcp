@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
 import { importLegacy } from './migration.js';
+import { initializeMemoryIndex } from './memory-index.js';
 
 export const now = () => new Date().toISOString();
 export const json = (value) => JSON.stringify(value);
@@ -38,7 +39,9 @@ const beginStoreTransaction = (db,timeout) => {
   let delay=5;
   for(;;) {
     try {
-      db.exec('PRAGMA busy_timeout='+Math.max(1,Math.ceil(deadline-performance.now()))+'; PRAGMA foreign_keys=ON;');
+      // Short SQLite waits let competing clients back off independently instead
+      // of spending the entire budget in one potentially starved lock attempt.
+      db.exec('PRAGMA busy_timeout='+Math.max(1,Math.min(200,Math.ceil(deadline-performance.now())))+'; PRAGMA foreign_keys=ON;');
       if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal') {
         // Validate before changing journal settings on someone else's database.
         assertKnownFormat(db);
@@ -49,7 +52,7 @@ const beginStoreTransaction = (db,timeout) => {
     } catch(error) {
       const remaining=deadline-performance.now();
       if(!isBusy(error)||remaining<=0) throw error;
-      Atomics.wait(sleepBuffer,0,0,Math.min(delay,remaining));
+      Atomics.wait(sleepBuffer,0,0,Math.min(delay+Math.random()*delay,remaining));
       delay=Math.min(delay*2,50);
     }
   }
@@ -68,7 +71,7 @@ export const openStore = (repo, scope = 'project', operation = db => db) => {
   }
   const db = new DatabaseSync(file);
   try {
-    beginStoreTransaction(db,process.env.DEVCTX_HOOK==='1'?250:10000);
+    beginStoreTransaction(db,process.env.DEVCTX_HOOK==='1'?250:30000);
     try {
       // Revalidate under the write lock, then create/migrate atomically.
       assertKnownFormat(db);
@@ -81,6 +84,7 @@ export const openStore = (repo, scope = 'project', operation = db => db) => {
         if(previous&&previous!==owner) throw new Error('Configured state DB belongs to a different repository.');
         db.prepare("INSERT OR IGNORE INTO meta VALUES ('override_owner',?)").run(owner);
       }
+      initializeMemoryIndex(db);
       importLegacy(db,repo,scope);
       const value=operation(db);
       db.exec('COMMIT');

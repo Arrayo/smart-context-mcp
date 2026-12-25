@@ -55,7 +55,9 @@
     "test:core": "node --test ./tests/core-28.test.js",
     "eval:navigation": "node ./evals/harness.js --tool=both --strict",
     "prepublishOnly": "npm test",
-    "eval:reliability": "node ./evals/core-lifecycle.js"
+    "eval:reliability": "node ./evals/core-lifecycle.js",
+    "eval:scale": "node ./evals/core-scale.js",
+    "eval:year": "node ./evals/core-year.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

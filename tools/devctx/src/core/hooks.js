@@ -31,6 +31,9 @@ const contextOf=result=>{
     task.nextStep&&'Next: '+short(task.nextStep),task.waitingFor&&'Waiting for: '+short(task.waitingFor),
     branch&&'Branch: '+branch+currentBranch,task.blockerCount&&'Open blockers: '+task.blockerCount,
     last&&'Last test: '+short(last.command,100)+' — '+last.status+' ('+last.verification+'; '+freshness+')',
+    result.resumeContext?.decisions?.items?.at(-1)&&'Decision: '+result.resumeContext.decisions.items.at(-1),
+    result.resumeContext?.attempts?.items?.at(-1)&&'Previous attempt: '+result.resumeContext.attempts.items.at(-1),
+    ...(result.resumeContext?.memoryWarnings||[]).map(entry=>'DevCtx '+entry.recommendation+' ['+entry.key+']'+(entry.freshness==='needs_review'?' (historical; files changed)':'')+': '+entry.text),
     'Task ID: '+task.taskId+'; revision '+task.revision,
   ].filter(Boolean);
   return text.join('\n');
@@ -103,7 +106,7 @@ export const handleHook=(repo,input)=>{
     const previous=bindingRow(db,key);
     let id=previous?.task_id;
     if(event==='PostToolUse'&&/smart_task$/.test(input.tool_name||'')) {
-      // Bind native hook sessions to explicit successful MCP starts/checkpoints.
+      // Inspecting a task must never switch the window to that task.
       const response=input.tool_response;
       let value=response;
       try {
@@ -112,7 +115,10 @@ export const handleHook=(repo,input)=>{
         if(value?.content)value=JSON.parse(value.content.find(item=>item.type==='text')?.text||'null');
       }catch{value=null;}
       const candidate=value?.success&&value.task?.taskId;
-      if(candidate&&db.prepare('SELECT 1 FROM tasks WHERE id=?').get(candidate)){
+      const action=input.tool_input?.action;
+      const selection=action==='start'||typeof value?.resumed==='boolean';
+      const checkpoint=action==='save'||action==='close'||value?.persisted===true;
+      if(candidate&&(selection||(!id&&checkpoint))&&db.prepare('SELECT 1 FROM tasks WHERE id=?').get(candidate)){
         // Rebinding the same task on the same branch would discard its previous
         // HEAD before saveActivity can record commits.
         if(candidate!==id||previous?.branch!==repo.branch) bind(db,key,candidate,repo);

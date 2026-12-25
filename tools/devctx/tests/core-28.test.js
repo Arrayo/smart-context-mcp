@@ -679,3 +679,77 @@ test('common technical labels do not masquerade as ticket identifiers',t=>{
   assert.throws(()=>task(repo,{action:'start',branch:'fix-FRONT-801',goal:'Continue FRONT-800'}),/Multiple ticket/);
   assert.throws(()=>task(repo,{action:'start',goal:'Fix UTF-8'}),/Shared\/default branch/);
 });
+
+test('indexed memory stays accurate across old SQLite writers, rollback, migration, deletion and filters',t=>{
+  const f=fixture(t);
+  fs.mkdirSync(path.dirname(f.repo.stateFile),{recursive:true});
+  const old=new DatabaseSync(f.repo.stateFile);
+  // Construct a pre-index 2.8 store, not a fresh schema.
+  old.exec('CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); INSERT INTO meta VALUES (\'schema\',\'1\'); CREATE TABLE memory(id TEXT PRIMARY KEY,body TEXT NOT NULL,revision INTEGER NOT NULL,created TEXT NOT NULL,updated TEXT NOT NULL)');
+  const at='2025-01-01',body={text:'Clock cancellation requires fake timers',status:'active',outcome:'failed',evidence:'Observed',files:['timer.js'],symbols:['useClock'],fingerprints:{}};
+  old.prepare('INSERT INTO memory VALUES (?,?,?,?,?)').run('legacy',JSON.stringify(body),1,at,at);
+  old.close();
+  assert.equal(memory(f.repo,{action:'search',query:'fake timers'}).entries[0].key,'legacy');
+  assert.equal(memory(f.repo,{action:'search',symbols:['useClock']}).total,1);
+  const writer=new DatabaseSync(f.repo.stateFile);
+  writer.prepare('UPDATE memory SET body=?,revision=2 WHERE id=?').run(JSON.stringify({...body,text:'Validate discounts before rounding',symbols:['applyDiscount'],files:['discount.js']}),'legacy');
+  writer.close();
+  assert.equal(memory(f.repo,{action:'search',symbols:['useClock']}).total,0);
+  assert.equal(memory(f.repo,{action:'search',query:'fake timers'}).total,0);
+  assert.equal(memory(f.repo,{action:'search',query:'redondeo descuentos'}).entries[0].key,'legacy');
+  assert.throws(()=>openStore(f.repo,'project',db=>{
+    db.prepare('UPDATE memory SET body=? WHERE id=?').run(JSON.stringify({...body,symbols:['rolledBack']}),'legacy');
+    throw new Error('rollback');
+  }),/rollback/);
+  assert.equal(memory(f.repo,{action:'search',symbols:['rolledBack']}).total,0);
+  assert.equal(memory(f.repo,{action:'search',symbols:['applyDiscount']}).total,1);
+  memory(f.repo,{action:'delete',key:'legacy',expectedRevision:2,evidence:'Obsolete'});
+  assert.equal(memory(f.repo,{action:'search',query:'redondeo descuentos'}).total,0);
+  assert.equal(memory(f.repo,{action:'list',status:'deleted'}).total,1);
+  assert.equal(memory(f.repo,{action:'list'}).total,1);
+});
+
+test('scoped recall excludes lexical lookalikes and falls back explicitly for unknown scope',t=>{
+  const {repo}=fixture(t);
+  learn(repo,'timers','Avoid timer retry when requests fail',{files:['timer.js'],symbols:['useTimer'],outcome:'failed'});
+  learn(repo,'other','Avoid timer retry when requests fail',{files:['other.js'],symbols:['useOther'],outcome:'failed'});
+  const result=memory(repo,{action:'search',query:'timer retry',files:['timer.js']});
+  assert.deepEqual(result.entries.map(e=>e.key),['timers']);
+  assert.match(result.retrieval,/context first/);
+  const fallback=memory(repo,{action:'search',query:'timer retry',files:['missing.js']});
+  assert.equal(fallback.total,2);assert.match(fallback.retrieval,/fallback/);
+});
+
+test('resuming a ticket proactively returns compact decisions, attempts and relevant historical traps',async t=>{
+  const f=fixture(t);
+  const a=save(f.repo,start(f.repo,'Resume context','CTX-91'),{files:['timer.js'],symbols:['useClock'],nextStep:'Review retry',decisions:['First','Second','Keep retry bound'],attempts:['Unsafe retry deadlocked'],questions:['Pending question']});
+  learn(f.repo,'timer-trap','Avoid unbounded retry on timer',{outcome:'failed'});
+  learn(f.repo,'wrong-context','Avoid unrelated retry',{files:['other.js'],outcome:'failed'});
+  const resumed=task(f.repo,{action:'start',ticket:a.ticket});
+  assert.deepEqual(resumed.resumeContext.decisions,{items:['Second','Keep retry bound'],total:3});
+  assert.deepEqual(resumed.resumeContext.previewFields,['decisions']);
+  assert.equal(resumed.resumeContext.memoryWarnings[0].key,'timer-trap');
+  assert.equal(resumed.resumeContext.memoryWarnings.length,1);
+  const {handleHook}=await import('../src/core/hooks.js');
+  const message=handleHook(f.repo,{session_id:'context',hook_event_name:'UserPromptSubmit',prompt:'Continue CTX-91'});
+  assert.match(message,/Decision: Keep retry bound/);assert.match(message,/Previous attempt: Unsafe retry deadlocked/);
+  assert.match(message,/avoid \[timer-trap\]/);assert.doesNotMatch(message,/wrong-context/);
+});
+test('reading a different task through MCP never changes the active hook binding',async t=>{
+  const f=fixture(t),{handleHook}=await import('../src/core/hooks.js');
+  const hook=(event,extra={})=>handleHook(f.repo,{session_id:'window',hook_event_name:event,...extra});
+  hook('UserPromptSubmit',{prompt:'CTX-101'});
+  const a=task(f.repo,{action:'start',ticket:'CTX-101'}).task,b=start(f.repo,'Other task','CTX-102');
+  hook('PostToolUse',{tool_name:'mcp__devctx__smart_task',tool_input:{action:'get',taskId:b.taskId},tool_response:task(f.repo,{action:'get',taskId:b.taskId})});
+  hook('PostToolUse',{tool_name:'Edit',tool_input:{file_path:path.join(f.root,'timer.js')}});
+  assert.equal(task(f.repo,{action:'get',taskId:a.taskId}).activityTotal,1);
+  assert.equal(task(f.repo,{action:'get',taskId:b.taskId}).activityTotal,0);
+});
+
+test('indexed duplicate candidates still require exact full content, even after a long common prefix',t=>{
+  const {repo}=fixture(t),prefix='Currency validation must check the same invariant. '.repeat(5);
+  assert.equal(learn(repo,'prefix-a',prefix+'alpha').key,'prefix-a');
+  assert.equal(learn(repo,'prefix-b',prefix+'beta').key,'prefix-b');
+  assert.equal(learn(repo,'prefix-alias',prefix+'alpha').duplicateOf,'prefix-a');
+  assert.equal(memory(repo,{action:'list'}).total,2);
+});

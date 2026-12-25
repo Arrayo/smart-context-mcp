@@ -1,14 +1,44 @@
 import { openStore, json, parse, now } from './database.js';
-import { fingerprintFiles, safeRelative, digest } from './repository.js';
-import { clean, normal, words, similarity, negated } from './text.js';
+import { fingerprintFiles, safeRelative } from './repository.js';
+import { clean, normal, words, negated } from './text.js';
 import { evidenceView } from './verification.js';
+import { refreshMemoryLexical } from './memory-index.js';
 
 const rowBody = row => parse(row.body);
 const canonical = (db,id) => db.prepare('SELECT id FROM aliases WHERE alias=?').get(id)?.id || id;
 const getRow = (db,id) => db.prepare('SELECT * FROM memory WHERE id=?').get(canonical(db,id));
 // Code identifiers, literals and casing can carry technical meaning. Only exact text deduplicates.
-const contentIdentity = body => json([body.text,body.outcome,body.files || [],body.symbols||[]]);
-const allRows = db => db.prepare('SELECT * FROM memory ORDER BY updated DESC,id').all();
+// SQLite filters file/symbol candidates before decoding or tokenizing JSON.
+// Keep the original body as the single source of truth (including old databases).
+const hasAnchor=field=>`id IN (SELECT id FROM memory_anchors WHERE kind='${field}' AND value IN (SELECT value FROM json_each(?)))`;
+const anyAnchor=`(${hasAnchor('files')} OR ${hasAnchor('symbols')})`;
+const selectRows=(db,where='1',params=[])=>db.prepare('SELECT * FROM memory WHERE '+where+' ORDER BY updated DESC,id').all(...params);
+const bodyFilter=({status,outcome,includeLegacy=true,includeDeleted=false}={})=>{
+  const clauses=[],params=[];
+  if(status){clauses.push("json_extract(body,'$.status')=?");params.push(status);}
+  else if(!includeDeleted)clauses.push("COALESCE(json_extract(body,'$.status'),'')<>'deleted'");
+  if(outcome){clauses.push("json_extract(body,'$.outcome')=?");params.push(outcome);}
+  if(!includeLegacy)clauses.push("COALESCE(json_extract(body,'$.legacy'),0)=0");
+  return {where:clauses.join(' AND ')||'1',params};
+};
+const relatedRows=(db,body,key,activeOnly=false)=>{
+  const clauses=['id<>?'],params=[key];
+  if(activeOnly)clauses.push("json_extract(body,'$.status')='active'");
+  if(body.files?.length){
+    clauses.push("(id IN (SELECT id FROM memory_anchors WHERE kind='unscoped' AND value='') OR "+anyAnchor+")");
+    params.push(json(body.files),json(body.symbols||[]));
+  }
+  return selectRows(db,clauses.join(' AND '),params);
+};
+const exactDuplicate=(db,body)=>db.prepare(`
+  SELECT * FROM memory
+  WHERE COALESCE(json_extract(body,'$.status'),'')<>'deleted'
+    AND substr(json_extract(body,'$.text'),1,128)=substr(?,1,128)
+    AND json_extract(body,'$.text')=? AND json_extract(body,'$.outcome')=?
+    AND COALESCE(json_extract(body,'$.files'),'[]')=?
+    AND COALESCE(json_extract(body,'$.symbols'),'[]')=?
+  ORDER BY updated DESC,id LIMIT 1
+`).get(body.text,body.text,body.outcome,json(body.files||[]),json(body.symbols||[]));
 const decorate = (row,repo,scope) => {
   const body=rowBody(row), files=body.files || [];
   const captured=body.fingerprints || {};
@@ -20,25 +50,25 @@ const decorate = (row,repo,scope) => {
   const {fingerprints: _fingerprints,...visible}=body;
   return {key:row.id,revision:row.revision,scope,createdAt:row.created,updatedAt:row.updated,...visible,freshness,recommendation,verification:'agent_reported_history'};
 };
-const related = (rows,body,key) => rows.filter(row=>row.id!==key).map(row=>{
-  const other=rowBody(row);
-  const score=similarity(body.text,other.text);
-  const sameSymbol=(body.symbols||[]).some(s=>(other.symbols||[]).includes(s));
-  const sharedFile=(body.files||[]).some(f=>(other.files||[]).includes(f));
-  // Similar descriptions of different repository-local files are not by
-  // themselves evidence of a contradiction. A shared symbol can connect files.
-  const disjoint=(body.files||[]).length&&(other.files||[]).length&&!sharedFile&&!sameSymbol;
-  const contradiction=!disjoint&&(negated(body.text)!==negated(other.text) || (['worked','failed'].includes(body.outcome)&&['worked','failed'].includes(other.outcome)&&body.outcome!==other.outcome)) &&
-    (score>=0.45 || (sameSymbol&&score>=0.2));
-  return {key:row.id,revision:row.revision,score,possibleContradiction:contradiction,status:other.status,outcome:other.outcome,sharedFile,sameSymbol,disjoint:!!disjoint};
-}).filter(hit=>!hit.disjoint&&(hit.score>=0.55 || hit.possibleContradiction || (hit.sameSymbol&&hit.score>=0.25)))
-  .sort((a,b)=>Number(b.possibleContradiction)-Number(a.possibleContradiction)||b.score-a.score).slice(0,8);
-
+const related = (db,body,key,activeOnly=false) => {
+  const left=words(body.text),negative=negated(body.text);
+  return relatedRows(db,body,key,activeOnly).map(row=>{
+    const other=rowBody(row),right=words(other.text);
+    const common=[...left].filter(word=>right.has(word)).length;
+    const score=common/Math.max(1,left.size+right.size-common);
+    const sameSymbol=(body.symbols||[]).some(s=>(other.symbols||[]).includes(s));
+    const sharedFile=(body.files||[]).some(f=>(other.files||[]).includes(f));
+    const contradiction=(negative!==negated(other.text)||(['worked','failed'].includes(body.outcome)&&['worked','failed'].includes(other.outcome)&&body.outcome!==other.outcome)) &&
+      (score>=0.45 || (sameSymbol&&score>=0.2));
+    return {key:row.id,revision:row.revision,score,possibleContradiction:contradiction,status:other.status,outcome:other.outcome,sharedFile,sameSymbol,disjoint:false};
+  }).filter(hit=>hit.score>=0.55 || hit.possibleContradiction || (hit.sameSymbol&&hit.score>=0.25))
+    .sort((a,b)=>Number(b.possibleContradiction)-Number(a.possibleContradiction)||b.score-a.score).slice(0,8);
+};
 // Safety checks must see active contradictory lessons even when the caller filters results.
-const conflictsFor = (rows,body,key) => related(rows.filter(row=>rowBody(row).status==='active'),body,key).filter(hit=>hit.possibleContradiction);
-const decorateRecall = (db,row,repo,scope,all) => {
+const conflictsFor = (db,body,key) => related(db,body,key,true).filter(hit=>hit.possibleContradiction);
+const decorateRecall = (db,row,repo,scope) => {
   const entry=decorate(row,repo,scope);
-  const conflicts=conflictsFor(all,rowBody(row),row.id);
+  const conflicts=conflictsFor(db,rowBody(row),row.id);
   if(conflicts.length && entry.recommendation==='candidate') entry.recommendation='recheck';
   if(entry.evidenceId) {
     const proof=db.prepare('SELECT * FROM evidence WHERE id=?').get(entry.evidenceId);
@@ -52,38 +82,85 @@ const decorateRecall = (db,row,repo,scope,all) => {
 // Exact-file edit warnings are independent of search pagination. Give known
 // failures and explicit traps priority, then contradictions and stale notes.
 // Stop evaluating once the small warning budget is filled.
-export const fileWarnings = (db,repo,files,limit=2) => {
-  const all=allRows(db);
-  const matching=all.map(row=>({row,body:rowBody(row)})).filter(({body})=>
-    body.status!=='deleted'&&files.some(file=>(body.files||[]).includes(file)));
+export const contextWarnings = (db,repo,files=[],symbols=[],limit=2) => {
+  if(!files.length&&!symbols.length)return [];
+  const matching=selectRows(db,"COALESCE(json_extract(body,'$.status'),'')<>'deleted' AND "+anyAnchor,[json(files),json(symbols)]).map(row=>({row,body:rowBody(row)}));
   const known=({body})=>body.status==='invalidated'||body.outcome==='failed'?2:
     body.tags?.some(tag=>/^(pitfall|trap|gotcha|trampa)$/i.test(tag))?1:0;
   const selected=matching.filter(item=>known(item)>0).sort((a,b)=>known(b)-known(a)).slice(0,limit)
-    .map(({row})=>decorateRecall(db,row,repo,'project',all));
+    .map(({row})=>decorateRecall(db,row,repo,'project'));
   if(selected.length===limit)return selected;
   const stale=[];
   for(const item of matching) {
     if(known(item)>0)continue;
-    const entry=decorateRecall(db,item.row,repo,'project',all);
+    const entry=decorateRecall(db,item.row,repo,'project');
     if(entry.possibleContradictions?.length)selected.push(entry);
-    else if(entry.freshness==='needs_review'&&stale.length<limit)stale.push(entry);
+    else if((entry.freshness==='needs_review'||(entry.linkedEvidence&&(entry.linkedEvidence.status!=='passed'||entry.linkedEvidence.freshness!=='same_snapshot')))&&stale.length<limit)stale.push(entry);
     if(selected.length===limit)break;
   }
   return [...selected,...stale].slice(0,limit);
 };
+export const fileWarnings=(db,repo,files,limit=2)=>contextWarnings(db,repo,files,[],limit);
+
+// Full-corpus text recall uses the persisted, rebuildable normalized term
+// index. Rank IDs instead of parsing thousands of complete lesson bodies.
+const lexicalSearch=(db,query,terms,aliasTarget,filter)=>{
+  refreshMemoryLexical(db);
+  const total=db.prepare('SELECT count(*) AS total FROM memory WHERE '+filter.where).get(...filter.params).total;
+  const hits=new Map(),frequencies=new Map();
+  const termsJson=json([...terms]);
+  if(terms.size){
+    const frequenciesRows=db.prepare(`SELECT memory_lexical.value AS term,count(*) AS frequency FROM memory_lexical
+      JOIN memory USING(id) WHERE kind='term' AND value IN (SELECT value FROM json_each(?)) AND `+filter.where+' GROUP BY memory_lexical.value')
+      .all(termsJson,...filter.params);
+    for(const row of frequenciesRows)frequencies.set(row.term,row.frequency);
+  }
+  const weights=new Map([...terms].map(word=>[word,1+Math.log((total+1)/((frequencies.get(word)||0)+1))]));
+  const totalWeight=[...weights.values()].reduce((sum,w)=>sum+w,0);
+  if(terms.size){
+    // Aggregate weights in SQLite; don't transport thousands of matches to JS
+    // when common words occur in the entire repository.
+    const weighted=db.prepare(`SELECT memory.id,memory.updated,SUM(CAST(weight.value AS REAL)) AS weighted
+      FROM json_each(?) AS weight CROSS JOIN memory_lexical ON memory_lexical.kind='term' AND memory_lexical.value=weight.key
+      CROSS JOIN memory ON memory.id=memory_lexical.id WHERE `+filter.where+
+      ' GROUP BY memory.id,memory.updated HAVING count(*)>=? AND SUM(CAST(weight.value AS REAL))>=?')
+      .all(json(Object.fromEntries(weights)),...filter.params,terms.size===1?1:2,terms.size===1?0:totalWeight*0.32);
+    for(const row of weighted)hits.set(row.id,{id:row.id,updated:row.updated,score:row.weighted/totalWeight});
+  }
+  for(const row of db.prepare(`SELECT id,updated FROM memory WHERE `+filter.where+` AND
+    (id=? OR id IN (SELECT id FROM memory_lexical WHERE kind='key' AND value=?))`).all(...filter.params,aliasTarget,normal(query))){
+    const matched=terms.size?db.prepare("SELECT value FROM memory_lexical WHERE id=? AND kind='term' AND value IN (SELECT value FROM json_each(?))").all(row.id,termsJson):[];
+    const lexical=totalWeight?matched.reduce((sum,match)=>sum+weights.get(match.value),0)/totalWeight:0;
+    hits.set(row.id,{id:row.id,updated:row.updated,score:lexical+5});
+  }
+  return [...hits.values()].sort((a,b)=>b.score-a.score||b.updated.localeCompare(a.updated)||a.id.localeCompare(b.id));
+};
 
 export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status,outcome,offset=0,limit=8,includeLegacy=true}={}) => {
   const terms=words(query);
-  const aliasTarget=query?db.prepare('SELECT id FROM aliases WHERE alias=?').get(query)?.id:null;
-  const all=allRows(db);
-  const rows=all.filter(row=>{
-    const body=rowBody(row); return (status?body.status===status:body.status!=='deleted')&&(!outcome||body.outcome===outcome)&&(includeLegacy||!body.legacy);
+  const aliasTarget=query?(db.prepare('SELECT id FROM aliases WHERE alias=?').get(query)?.id??null):null;
+  const filter=bodyFilter({status,outcome,includeLegacy});
+  // Exact context is a much stronger signal than overlapping prose. When
+  // anchors match, search inside that context; fall back to lexical recall
+  // only when none match. An explicitly requested stable key still wins.
+  const scoped=files.length||symbols.length;
+  const anchorRows=scoped?selectRows(db,filter.where+' AND ('+anyAnchor+' OR id=? OR id=?)',
+    [...filter.params,json(files),json(symbols),query||null,aliasTarget]):[];
+  const anchored=anchorRows.length>0;
+  if(!anchored){
+    if(!query)return {entries:[],total:0,nextOffset:null,retrieval:'no exact file/symbol matches'};
+    const ranked=lexicalSearch(db,query,terms,aliasTarget,filter);
+    const entries=ranked.slice(offset,offset+limit).map(hit=>({...decorateRecall(db,getRow(db,hit.id),repo,scope),score:Number(hit.score.toFixed(3))}));
+    return {entries,total:ranked.length,nextOffset:offset+limit<ranked.length?offset+limit:null,
+      retrieval:scoped?'no exact context match; lexical fallback (technical bilingual aliases, not embedding semantics)':'lexical + technical bilingual aliases + exact file/symbol; not embedding semantics'};
+  }
+  const docs=anchorRows.map(row=>{
+    const body=rowBody(row);
+    return {row,body,terms:terms.size?words([row.id,body.text,...(body.tags||[]),...(body.symbols||[]),...(body.files||[])].join(' ')):null};
   });
-  const docTerms=rows.map(row=>words([row.id,rowBody(row).text,...(rowBody(row).tags||[]),...(rowBody(row).symbols||[]),...(rowBody(row).files||[])].join(' ')));
-  const weights=new Map([...terms].map(word=>[word,1+Math.log((rows.length+1)/(docTerms.filter(set=>set.has(word)).length+1))]));
+  const weights=new Map([...terms].map(word=>[word,1+Math.log((docs.length+1)/(docs.filter(doc=>doc.terms.has(word)).length+1))]));
   const totalWeight=[...weights.values()].reduce((sum,w)=>sum+w,0);
-  const ranked=rows.map((row,index)=>{
-    const body=rowBody(row), doc=docTerms[index];
+  const ranked=docs.map(({row,body,terms:doc})=>{
     const matched=[...terms].filter(word=>doc.has(word));
     const exactFile=files.some(file=>(body.files||[]).includes(file));
     const exactSymbol=symbols.some(symbol=>(body.symbols||[]).includes(symbol));
@@ -92,8 +169,9 @@ export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status
     const relevant=exactFile||exactSymbol||exactKey||(terms.size===1?matched.length===1:matched.length>=2&&lexical>=0.32);
     return {row,score:lexical+(exactFile?2:0)+(exactSymbol?3:0)+(exactKey?5:0),relevant};
   }).filter(hit=>hit.relevant).sort((a,b)=>b.score-a.score||b.row.updated.localeCompare(a.row.updated)||a.row.id.localeCompare(b.row.id));
-  const entries=ranked.slice(offset,offset+limit).map(hit=>({...decorateRecall(db,hit.row,repo,scope,all),score:Number(hit.score.toFixed(3))}));
-  return {entries,total:ranked.length,nextOffset:offset+limit<ranked.length?offset+limit:null,retrieval:'lexical + technical bilingual aliases + exact file/symbol; not embedding semantics'};
+  const entries=ranked.slice(offset,offset+limit).map(hit=>({...decorateRecall(db,hit.row,repo,scope),score:Number(hit.score.toFixed(3))}));
+  return {entries,total:ranked.length,nextOffset:offset+limit<ranked.length?offset+limit:null,
+    retrieval:'exact file/symbol/key context first; lexical ranking within matching context'};
 };
 const checkRevision = (row,revision) => {
   if(row && row.revision!==revision) throw new Error('Revision conflict: expectedRevision='+row.revision+' for '+row.id+'. Read it before updating.');
@@ -106,15 +184,17 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
       return {success:true,...searchMemoryRows(db,repo,scope,{...args,files:(args.files||[]).map(file=>safeRelative(repo.root,file))})};
     }
     if(action==='list') {
-      const all=allRows(db);
-      const rows=all.filter(row=>(!args.status||rowBody(row).status===args.status)&&(!args.outcome||rowBody(row).outcome===args.outcome));
-      return {success:true,entries:rows.slice(offset,offset+limit).map(row=>decorateRecall(db,row,repo,scope,all)),total:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null};
+      // Inventory intentionally includes tombstones unless status is supplied.
+      const filter=bodyFilter({...args,includeDeleted:true});
+      const total=db.prepare('SELECT count(*) AS total FROM memory WHERE '+filter.where).get(...filter.params).total;
+      const rows=db.prepare('SELECT * FROM memory WHERE '+filter.where+' ORDER BY updated DESC,id LIMIT ? OFFSET ?').all(...filter.params,limit,offset);
+      return {success:true,entries:rows.map(row=>decorateRecall(db,row,repo,scope)),total,nextOffset:offset+limit<total?offset+limit:null};
     }
     if(!key) throw new Error('A stable memory key is required.');
     const row=getRow(db,key);
     if(action==='get') {
       if(!row) return {success:false,error:'Memory key not found.'};
-      const entry=decorateRecall(db,row,repo,scope,allRows(db));
+      const entry=decorateRecall(db,row,repo,scope);
       const conflicts=entry.possibleContradictions||[];
       const count=db.prepare('SELECT count(*) AS total FROM revisions WHERE id=?').get(row.id).total;
       return {success:true,entry,possibleContradictions:conflicts,aliases:db.prepare('SELECT alias FROM aliases WHERE id=?').all(row.id).map(a=>a.alias),aliasDetails:parse(db.prepare('SELECT details FROM aliases WHERE alias=?').get(key)?.details),
@@ -135,7 +215,7 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
         db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(row.id,row.revision,row.body);
         db.prepare('UPDATE memory SET body=?,revision=revision+1,updated=? WHERE id=?').run(json({...body,status:'invalidated',invalidationReason:clean(args.evidence)}),now(),row.id);
       }
-      return {success:true,key:row.id,revision:row.revision+1,status:action==='delete'?'deleted':'invalidated',related:related(allRows(db),body,row.id)};
+      return {success:true,key:row.id,revision:row.revision+1,status:action==='delete'?'deleted':'invalidated',related:related(db,body,row.id)};
     }
     if(action!=='save') throw new Error('Unsupported memory action.');
     if(!args.text?.trim()||!args.evidence?.trim()) throw new Error('Text and specific evidence are required for durable memory.');
@@ -153,15 +233,14 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
     }
     if(row&&row.body===json(body)&&(expectedRevision===undefined||expectedRevision===row.revision)) return {success:true,key:row.id,revision:row.revision,unchanged:true};
     checkRevision(row,expectedRevision);
-    const rows=allRows(db);
     if(!row) {
-      const duplicate=rows.find(other=>rowBody(other).status!=='deleted'&&contentIdentity(rowBody(other))===contentIdentity(body));
+      const duplicate=exactDuplicate(db,body);
       if(duplicate) {
         db.prepare('INSERT INTO aliases(alias,id,details) VALUES (?,?,?)').run(key,duplicate.id,json(body));
         return {success:true,key:duplicate.id,revision:duplicate.revision,duplicateOf:duplicate.id,unchanged:true,status:rowBody(duplicate).status};
       }
     }
-    const warnings=related(rows,body,row?.id||key);
+    const warnings=related(db,body,row?.id||key);
     const id=row?.id||key, revision=(row?.revision||0)+1, at=now();
     if(row) db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(id,row.revision,row.body);
     db.prepare('INSERT INTO memory VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,revision=excluded.revision,updated=excluded.updated')
