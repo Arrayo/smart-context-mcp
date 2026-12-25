@@ -24,10 +24,14 @@ const filePaths=(repo,input)=>{
 };
 const contextOf=result=>{
   const task=result.task;
+  const branch=task.branch||result.branch;
+  const currentBranch=result.branch&&result.branch!==branch?' (current: '+result.branch+')':'';
+  const last=result.recentEvidence?.[0];
+  const freshness=last?.freshness==='same_snapshot'?'same snapshot':(last?.freshness||'unverified').replaceAll('_',' ')+'; not current verification';
   const text=['DevCtx task '+(task.ticket||task.taskId)+' ('+task.status+')',
     task.nextStep&&'Next: '+short(task.nextStep),task.waitingFor&&'Waiting for: '+short(task.waitingFor),
-    (result.branch||task.branch)&&'Branch: '+(result.branch||task.branch),task.blockerCount&&'Open blockers: '+task.blockerCount,
-    result.recentEvidence?.[0]&&'Last test: '+short(result.recentEvidence[0].command,100)+' — '+result.recentEvidence[0].status+' ('+result.recentEvidence[0].verification+')',
+    branch&&'Branch: '+branch+currentBranch,task.blockerCount&&'Open blockers: '+task.blockerCount,
+    last&&'Last test: '+short(last.command,100)+' — '+last.status+' ('+last.verification+'; '+freshness+')',
     'Task ID: '+task.taskId+'; revision '+task.revision,
   ].filter(Boolean);
   return text.join('\n');

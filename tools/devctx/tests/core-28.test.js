@@ -9,6 +9,7 @@ import { repository } from '../src/core/repository.js';
 import { taskOperation as task } from '../src/core/task.js';
 import { memoryOperation as memory } from '../src/core/memory.js';
 import { hashProjectPath } from '../src/global-memory/scrub.js';
+import { parseTestCounts, summarizeTestRun } from '../src/utils/test-evidence.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fileURLToPath } from 'node:url';
@@ -226,6 +227,7 @@ test('hook restores ticket, warns only for relevant file, tracks edit/commit/tes
   const warning=event('PreToolUse',{tool_name:'Edit',tool_input:{file_path:path.join(f.root,'timer.js')}});
   assert.match(warning,/avoid.*bad-timers/);
   assert.equal(event('PreToolUse',{tool_name:'Edit',tool_input:{file_path:path.join(f.root,'other.js')}}),null);
+  fs.unlinkSync(path.join(f.root,'other.js')); // keep the tested and resumed snapshots equal
   fs.writeFileSync(path.join(f.root,'timer.js'),'export const timer=2;');
   event('PostToolUse',{tool_name:'Edit',tool_input:{file_path:path.join(f.root,'timer.js')}});
   git(f.root,'add','timer.js');git(f.root,'commit','-m','Fix timer');
@@ -241,6 +243,11 @@ test('hook restores ticket, warns only for relevant file, tracks edit/commit/tes
   const other=worktree(f,'front-1550');
   const resumed=handleHook(repository(other),{session_id:'window-b',hook_event_name:'UserPromptSubmit',prompt:'Continue FRONT-1550'});
   assert.match(resumed,/Try real clock/);assert.match(resumed,/Waiting for: QA/);assert.match(resumed,/Last test: npm test/);
+  assert.match(resumed,/Branch: main \(current: front-1550\)/);
+  assert.match(resumed,/same snapshot/);
+  fs.appendFileSync(path.join(other,'timer.js'),'\n// changed after test\n');
+  const stale=handleHook(repository(other),{session_id:'window-b',hook_event_name:'UserPromptSubmit',prompt:'Continue FRONT-1550'});
+  assert.match(stale,/passed.*stale; not current verification/);
   assert.equal(event('PostToolUse',{tool_name:'Bash',tool_use_id:'compound',tool_input:{command:'npm test && git status'},tool_response:{exit_code:0}}),null);
   assert.equal(task(repository(f.root),{action:'get',taskId:saved.taskId}).evidenceTotal,1);
 });
@@ -355,4 +362,20 @@ test('optional navigation reports missing ripgrep without making it a core insta
   const core=spawnSync(process.execPath,[path.join(packageRoot,'scripts/devctx-server.js'),'--version'],{cwd:root,env,encoding:'utf8',timeout:10000});
   assert.equal(core.status,0);assert.match(core.stdout,/2\.8\.0/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(packageRoot,'package.json'),'utf8')).dependencies['@vscode/ripgrep'],undefined);
+});
+
+
+test('Node spec runner output records counts without falsely treating zero or partial runs as passed', t=>{
+  const {root}=fixture(t);
+  const file=path.join(root,'sample.test.mjs');
+  fs.writeFileSync(file,`import test from 'node:test';test('actual spec run',()=>{});`);
+  const env={...process.env};delete env.NODE_TEST_CONTEXT;
+  const observed=spawnSync(process.execPath,['--test','--test-reporter=spec',file],{cwd:root,env,encoding:'utf8',timeout:10000});
+  assert.equal(observed.status,0);
+  const counts=parseTestCounts(observed.stdout+observed.stderr);
+  assert.deepEqual(counts,{format:'node-spec',total:1,passed:1,failed:0,executed:1});
+  assert.equal(summarizeTestRun(observed.status,counts).status,'passed');
+  assert.equal(summarizeTestRun(0,parseTestCounts('ℹ tests 0\nℹ pass 0\nℹ fail 0')).status,'no_tests');
+  assert.equal(summarizeTestRun(0,parseTestCounts('ℹ tests 1')).status,'completed_unverified');
+  assert.equal(summarizeTestRun(1,parseTestCounts('ℹ tests 1\nℹ pass 0\nℹ fail 1')).status,'failed');
 });

@@ -16,6 +16,12 @@ export const parseTestCounts = (output) => {
     const passed = number(/^\s*# pass (\d+)\s*$/gm), failed = number(/^\s*# fail (\d+)\s*$/gm);
     return { format: 'tap', total, passed, failed, executed: total===0?0:passed !== null && failed !== null ? passed + failed : null };
   }
+  // Node's spec reporter (the default on newer Node versions) uses ℹ instead of TAP's #.
+  const specTotal = number(/^\s*ℹ\s+tests (\d+)\s*$/gm);
+  if (specTotal !== null) {
+    const passed = number(/^\s*ℹ\s+pass (\d+)\s*$/gm), failed = number(/^\s*ℹ\s+fail (\d+)\s*$/gm);
+    return { format: 'node-spec', total: specTotal, passed, failed, executed: specTotal===0?0:passed !== null && failed !== null ? passed + failed : null };
+  }
   // Jest/Vitest summaries have totals or a single passed count.
   const js = [...text.matchAll(/^\s*Tests\s*:\s*(.+)$/gim)].at(-1)?.[1];
   if (js) {
