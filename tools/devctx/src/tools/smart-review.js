@@ -4,6 +4,8 @@ import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { loadIndexForQuery, isTestFile, queryRelated } from '../index.js';
 import { ensureIndexReady } from '../index-manager.js';
+import { inspectChangedCode, missingImporters } from '../review/changed-code.js';
+import { snapshotWorkingTree } from '../utils/test-evidence.js';
 import { projectRoot } from '../utils/paths.js';
 import { getChangedFiles } from './smart-context.js';
 import { getDetailedDiff, getChangedSymbols } from '../diff-analysis.js';
@@ -85,7 +87,8 @@ export const smartReview = async ({
     files: [], summary: { filesChanged: 0, filesAnalyzed: 0, additions: 0, deletions: 0, issuesBySeverity: {high:0,medium:0,low:0}, coverageGap:[],layersTouched:[],crossLayer:false },
     hints: ['No changed files for this ref; no code was reviewed.'],
   };
-  const indexState = await ensureIndexReady({ root, force: true });
+  const snapshot=snapshotWorkingTree(root);
+  const indexState = await ensureIndexReady({ root, force: true, reviewSnapshot:snapshot.hash });
   const index = indexState.status==='fallback'?null:loadIndexForQuery(root);
 
   let detailed;
@@ -97,6 +100,7 @@ export const smartReview = async ({
   const detailedMap = new Map(detailed.map((d) => [d.file, d]));
   const files = trimList([...changed.files, ...changed.deleted], maxFiles);
   const skippedFiles = [];
+  const missing=index?missingImporters(root,index,files.filter(file=>!index.files[file]&&/\.[cm]?[jt]sx?$/i.test(file))):new Map();
 
   const analyzed = [];
   for (const relPath of files) {
@@ -115,9 +119,13 @@ export const smartReview = async ({
     const issues = detectIssuesInDiff(diffText, { relPath });
 
     const related = index ? queryRelated(index, relPath) : { importedBy: [], tests: [], imports: [] };
-    const callers = trimList(related.importedBy ?? [], maxCallers);
-    const affectedTests = trimList(related.tests ?? [], maxTests);
-    const changedSymbols = await getChangedSymbols(changed.resolvedRef, relPath, root);
+    const allCallers=[...new Set([...(related.importedBy||[]),...(missing.get(relPath)||[])])];
+    const callers = trimList(allCallers, maxCallers);
+    const allTests=[...new Set([...(related.tests||[]),...(missing.get(relPath)||[]).filter(isTestFile)])];
+    const affectedTests=trimList(allTests,maxTests);
+    const inspected=inspectChangedCode({root,ref:changed.resolvedRef,file:relPath,diff:diffText,index,callers:allCallers,untracked:changed.untracked.includes(relPath)});
+    const changedSymbols = inspected?.names??await getChangedSymbols(changed.resolvedRef, relPath, root);
+    if(inspected)issues.push(...inspected.issues);
 
     let blame = null;
     if (includeBlame && index && changedSymbols.length > 0) {
@@ -138,7 +146,9 @@ export const smartReview = async ({
       deletions: stats.deletions,
       changeType: stats.changeType,
       callers,
+      callersTotal:allCallers.length,
       affectedTests,
+      affectedTestsTotal:allTests.length,
       changedSymbols,
       issues,
       ...(blame ? { blame } : {}),
@@ -173,10 +183,13 @@ export const smartReview = async ({
     hints.push(`Cross-layer change touches: ${layersTouched.join(', ')} — verify boundaries.`);
   }
   const totalChanged = changed.files.length + changed.deleted.length;
-  const complete = analyzed.length === totalChanged;
+  const changedDuringReview=Boolean(snapshot.hash&&snapshotWorkingTree(root).hash!==snapshot.hash);
+  const complete = analyzed.length === totalChanged&&!changedDuringReview;
+  if(changedDuringReview)hints.push('Working tree changed during review; rerun before relying on its results.');
   if (!totalChanged) hints.push('No changed files for this ref; no code was reviewed.');
-  else if (!complete) hints.push('Review incomplete: some changed files were not analyzed.');
-  else if (hints.length === 0) hints.push('No blocking findings detected by heuristics. Still review logic.');
+  else if (analyzed.length!==totalChanged) hints.push('Review incomplete: some changed files were not analyzed.');
+  if(!totals.issues.length&&analyzed.length)hints.push('No heuristic findings in the analyzed diff; correctness and coverage are not established.');
+  if(index)hints.push('Static import graph is partial: unresolved imports may be external or unsupported; dynamic aliases and indirect callers are not guaranteed.');
 
 
   return {
@@ -184,6 +197,8 @@ export const smartReview = async ({
     complete,
     reviewPerformed: analyzed.length>0,
     graphAvailable: Boolean(index),
+    graphCoverage:index?.graph?.coverage,
+    indexReuse:indexState.status==='fallback'?'unavailable':indexState.cached?'same_snapshot':indexState.stats?.fullRebuild?'full_build':'incremental_refresh',
     skippedFiles,
     ref: changed.ref ?? ref,
     files: analyzed,

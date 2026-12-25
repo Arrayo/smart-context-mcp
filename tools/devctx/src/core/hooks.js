@@ -4,17 +4,24 @@ import { openStore, now } from './database.js';
 import { inferredTicket, inferredTickets, applyTaskOperation } from './task.js';
 import { fileWarnings } from './memory.js';
 import { recordEvidence } from './verification.js';
-import { clean } from './text.js';
+import { clean, redactValue, requireSafeIdentity } from './text.js';
 import fs from 'node:fs';
 
 const keyFor=input=>digest(String(input.client||'claude')+'\0'+String(input.session_id||'')+'\0'+String(input.agent_id||''));
 const bind=(db,key,taskId,repo)=>db.prepare('INSERT INTO client_bindings VALUES (?,?,?,?) ON CONFLICT(client_key) DO UPDATE SET task_id=excluded.task_id,head=excluded.head,branch=excluded.branch').run(key,taskId,repo.head,repo.branch);
 const bindingRow=(db,key)=>db.prepare('SELECT * FROM client_bindings WHERE client_key=?').get(key);
-const activity=(db,taskId,kind,item)=>db.prepare('INSERT OR IGNORE INTO activity VALUES (?,?,?,?)').run(taskId,kind,item,now());
+const activity=(db,taskId,kind,item)=>db.prepare('INSERT OR IGNORE INTO activity VALUES (?,?,?,?)').run(taskId,kind,redactValue(item),now());
 const short=(text,limit=220)=>String(clean(text)||'').replace(/\s+/g,' ').slice(0,limit)+(String(text||'').length>limit?'…':'');
 const testCommand=command=>/^(?:\s*(?:npm\s+(?:test|run\s+test[\w:-]*)|(?:pnpm|yarn|bun)\s+(?:run\s+)?test[\w:-]*|npx\s+(?:jest|vitest)|node\s+--test|(?:python(?:3)?\s+-m\s+)?pytest|go\s+test|cargo\s+test|dotnet\s+test|mvn\s+test|(?:\.\/)?gradlew?\s+test))(?:\s|$)/i.test(command);
 // Do not mistake a compound shell command's final status for a test result.
-const unambiguousCommand=command=>testCommand(command)&&!/[;&|\n`]/.test(command)&&!command.includes('$(');
+const recognizedCommand=command=>{
+  if(!testCommand(command)||/[;&\n`]/.test(command)||command.includes('$('))return null;
+  if(!command.includes('|'))return {piped:false};
+  // Simple output filters only. The shell's exit code may belong to tail,
+  // not the test runner, so it is never evidence of a passing runner.
+  const parts=command.split('|');
+  return parts.length===2&&/^\s*(?:tail|head)(?:\s+(?:-n\s+)?-?\d+)?\s*$/.test(parts[1])?{piped:true}:null;
+};
 const filePaths=(repo,input)=>{
   const candidates=[input?.file_path,input?.filePath,input?.path].filter(x=>typeof x==='string');
   return candidates.flatMap(file=>{
@@ -36,7 +43,7 @@ const contextOf=result=>{
     ...(result.resumeContext?.memoryWarnings||[]).map(entry=>'DevCtx '+entry.recommendation+' ['+entry.key+']'+(entry.freshness==='needs_review'?' (historical; files changed)':'')+': '+entry.text),
     'Task ID: '+task.taskId+'; revision '+task.revision,
   ].filter(Boolean);
-  return text.join('\n');
+  return redactValue(text.join('\n'));
 };
 const saveActivity=(db,repo,key,id,files=[])=>{
   const row=bindingRow(db,key);
@@ -59,6 +66,7 @@ const saveActivity=(db,repo,key,id,files=[])=>{
 };
 export const handleHook=(repo,input)=>{
   if(!input.session_id)return null;
+  requireSafeIdentity(repo.branch);
   const event=input.hook_event_name,key=keyFor(input);
   if(event==='UserPromptSubmit'||event==='SessionStart') {
     const prompt=String(input.prompt||'');
@@ -132,14 +140,16 @@ export const handleHook=(repo,input)=>{
     saveActivity(db,repo,key,id,files);
     if((event==='PostToolUse'||event==='PostToolUseFailure')&&/^(Bash|bash)$/i.test(input.tool_name||'')) {
       const command=input.tool_input?.command;
-      if(typeof command==='string'&&unambiguousCommand(command)) {
+      const recognized=typeof command==='string'?recognizedCommand(command):null;
+      if(recognized) {
         const response=input.tool_response??input.error;
-        const explicit=response?.exit_code??response?.exitCode;
+        const explicit=recognized.piped?(response?.runner_exit_code??response?.runnerExitCode):
+          (response?.exit_code??response?.exitCode??input.exit_code??input.exitCode);
         const exitCode=Number.isInteger(explicit)?explicit:null;
         const output=typeof response==='string'?response:[response?.stdout,response?.stderr,response?.output].filter(x=>typeof x==='string').join('\n');
         const evidenceId=input.tool_use_id?'hook:'+digest(key+input.tool_use_id):undefined;
         if(!evidenceId||!db.prepare('SELECT 1 FROM evidence WHERE id=?').get(evidenceId))
-          recordEvidence(db,repo,id,{command,exitCode,output:output.slice(-1000000),evidenceId},{observed:true,observedFailure:event==='PostToolUseFailure'});
+          recordEvidence(db,repo,id,{command,exitCode,output:output.slice(-1000000),evidenceId},{observed:true,observedFailure:!recognized.piped&&event==='PostToolUseFailure'});
       }
     }
     return null;

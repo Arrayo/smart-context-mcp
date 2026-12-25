@@ -12,7 +12,9 @@ const lesson=z.object({key:identifier,expectedRevision:revision.optional(),text:
 const taskUpdate=z.object({
   goal:line.optional(),nextStep:z.string().max(8000).optional(),currentFocus:z.string().max(8000).optional(),waitingFor:z.string().max(4000).optional(),
   status:status.optional(),questions:strings.optional(),blockers:strings.optional(),completed:strings.optional(),decisions:strings.optional(),
-  attempts:strings.optional(),files:strings.optional(),symbols:strings.optional(),lessons:z.array(lesson).max(12).optional(),
+  attempts:strings.optional(),files:strings.optional(),symbols:strings.optional(),
+  append:z.object({questions:strings.optional(),blockers:strings.optional(),completed:strings.optional(),decisions:strings.optional(),attempts:strings.optional(),files:strings.optional(),symbols:strings.optional()}).strict().optional(),
+  lessons:z.array(lesson).max(12).optional(),
 }).strict();
 const counts=z.object({total:z.number().int().min(0),executed:z.number().int().min(0),passed:z.number().int().min(0),failed:z.number().int().min(0)})
   .strict().refine(c=>c.total>=c.executed&&c.executed===c.passed+c.failed,'Inconsistent test counts.');

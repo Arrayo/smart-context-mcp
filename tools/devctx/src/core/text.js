@@ -1,4 +1,4 @@
-import { scrubContent } from '../global-memory/scrub.js';
+import { scrubContent, redactSecrets } from '../global-memory/scrub.js';
 
 export const clean = value => scrubContent(value);
 export const normal = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/\s+/g,' ').trim();
@@ -21,7 +21,7 @@ const groups = [
   'detail details detalle detalles',
   'date dates fecha fechas',
   'time tiempo hora horario',
-  'retry retries reintento reintentos reintentar',
+  'retry retries retrying retried reintento reintentos reintentar',
   'failure failures failed fallo fallos fallido',
   'timeout timeouts espera',
   'validation validate validar validacion',
@@ -61,13 +61,49 @@ const groups = [
   'overflow desbordamiento',
   'mutation mutate mutacion mutar',
   'immutable immutability inmutable inmutabilidad',
+  'dropdown dropdowns desplegable desplegables',
+  'close closes closing closed cerrar cierre cerrado cierra cerrando',
+  'crash crashes crashed crashing cuelgue cuelgues colgar',
+  'open opens opened opening abrir apertura abierto abre',
+  'click clicks clicking clicked clic pulsar pulsacion',
+  'menu menus',
+  'button buttons boton botones',
+  'dialog dialogs modal modals ventana ventanas',
+  'scroll scrolls scrolling desplazamiento desplazar',
+  'focus focused focusing foco enfocar',
+  'freeze freezes freezing frozen congelar congelado',
+  'connection connections conexion conexiones conectar',
+  'disconnect disconnected desconectar desconexion',
+  'save saves saved saving guardar guardado',
+  'load loads loading loaded cargar carga cargando',
+  'fetch fetching fetched obtener descarga',
+  'filter filters filtering filtered filtro filtros filtrar',
+  'list lists lista listas',
+  'query queries consulta consultas',
+  'sort sorting sorted ordenar ordenacion',
+  'display displays displaying mostrar muestra visualizacion',
+  'missing absent falta faltante',
+  'exist exists existed existing existe existen existir',
+  'hang hangs hanging hung colgado',
+  'exception exceptions excepcion excepciones',
+  'user users usuario usuarios',
 ];
 const aliases = new Map(groups.flatMap(group => {
   const words = group.split(' '); return words.map(word => [word, words[0]]);
 }));
-export const words = text => new Set(normal(String(text ?? '').replace(/\bbase(?:s)? de datos\b/gi,'database').replace(/\bzonas? horarias?\b/gi,'timezone').replace(/([a-z0-9])([A-Z])/g,'$1 $2').replace(/([A-Z])([A-Z][a-z])/g,'$1 $2'))
-  .split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 1 && !stop.has(word))
-  .map(word => aliases.get(word) ?? (/^[a-z]{5,}s$/.test(word) && !/(ss|us|is|ous)$/.test(word) ? aliases.get(word.slice(0,-1)) ?? word.slice(0,-1) : word)));
+// Conservative inflection reduction for unknown English tokens. Do not
+// expand arbitrary substrings or rely on spelling distance for technical IDs.
+const canonicalWord = word => {
+  if(aliases.has(word))return aliases.get(word);
+  if(/^[a-z]{5,}ies$/.test(word))return word.slice(0,-3)+'y';
+  if(/^[a-z]{5,}(?:ches|shes|sses|xes|zzes)$/.test(word))return word.slice(0,-2);
+  if(/^[a-z]{7,}ing$/.test(word))return word.slice(0,-3);
+  if(/^[a-z]{6,}ed$/.test(word))return word.slice(0,-2);
+  if(/^[a-z]{5,}s$/.test(word)&&!/(ss|us|is|ous)$/.test(word))return aliases.get(word.slice(0,-1))??word.slice(0,-1);
+  return word;
+};
+export const words = text => new Set(normal(String(text ?? '').replace(/\bbase(?:s)? de datos\b/gi,'database').replace(/\bzonas? horarias?\b/gi,'timezone').replace(/\b(?:SQLite|PostgreSQL|JavaScript|TypeScript|GitHub|GitLab|WebSocket|GraphQL|NodeJS)\b/gi,word=>word.toLowerCase()).replace(/([a-z0-9])([A-Z])/g,'$1 $2').replace(/([A-Z])([A-Z][a-z])/g,'$1 $2'))
+  .split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 1 && !stop.has(word)).map(canonicalWord));
 export const similarity = (a,b) => {
   const left=words(a), right=words(b);
   return [...left].filter(word=>right.has(word)).length / Math.max(1,new Set([...left,...right]).size);
@@ -83,4 +119,31 @@ export const inferredTickets = text => [...new Set((String(text||'').match(/\b[A
 export const inferredTicket = text => {
   const tickets=inferredTickets(text);
   return tickets.length===1?tickets[0]:null;
+};
+
+// Guard the persistence boundary as well as MCP output. Identifiers and
+// anchors cannot be silently rewritten: that would redirect unrelated tasks.
+export const redactValue = value => {
+  if(typeof value==='string')return redactSecrets(value);
+  if(Array.isArray(value))return value.map(redactValue);
+  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,v])=>[redactSecrets(key),redactValue(v)]));
+  return value;
+};
+const identityFields=new Set(['taskId','ticket','branch','key','evidenceId','files','symbols','commit']);
+export const requireSafeIdentity = value => {
+  if(typeof value==='string'&&redactSecrets(value)!==value)throw new Error('Potential secret in an identifier or file/symbol anchor; use a non-secret identifier.');
+  if(Array.isArray(value))value.forEach(requireSafeIdentity);
+};
+export const safeRequest = args => {
+  const visit=(value,key)=>{
+    if(identityFields.has(key))requireSafeIdentity(value);
+    if(Array.isArray(value))return value.map(item=>visit(item,key));
+    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,visit(v,k)]));
+    return redactSecrets(value);
+  };
+  return visit(args);
+};
+export const reportRedaction=(result,changed)=>{
+  const visible=redactValue(result);
+  return {...visible,...(changed||JSON.stringify(visible).includes('[REDACTED]')?{redactionWarning:'Potential secrets were masked in inputs or returned data. Existing databases/backups are not purged; do not store credentials in DevCtx.'}:{})};
 };

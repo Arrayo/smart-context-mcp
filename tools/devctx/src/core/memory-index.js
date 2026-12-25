@@ -1,4 +1,4 @@
-import { normal, words } from './text.js';
+import { normal, words, redactValue } from './text.js';
 
 // Derived, transactional anchor index. The memory JSON remains authoritative.
 // SQL-only triggers also work for older clients and direct SQLite writes; no
@@ -54,8 +54,8 @@ export const initializeMemoryIndex=db=>{
       DELETE FROM memory_anchors WHERE id=OLD.id;
     END;
   `);
-  if(!lexicalExisted||!db.prepare("SELECT 1 FROM meta WHERE key='memory_lexical_index_v1'").get()) {
-    db.exec("DELETE FROM memory_lexical; INSERT OR IGNORE INTO memory_lexical_dirty SELECT id FROM memory; INSERT OR REPLACE INTO meta VALUES ('memory_lexical_index_v1','1');");
+  if(!lexicalExisted||!db.prepare("SELECT 1 FROM meta WHERE key='memory_lexical_index_v2'").get()) {
+    db.exec("DELETE FROM memory_lexical; INSERT OR IGNORE INTO memory_lexical_dirty SELECT id FROM memory; INSERT OR REPLACE INTO meta VALUES ('memory_lexical_index_v2','1');");
   }
   if(!existed||!db.prepare("SELECT 1 FROM meta WHERE key='memory_anchor_index_v1'").get()){
     db.exec(`
@@ -77,10 +77,10 @@ export const refreshMemoryLexical=db=>{
   const insert=db.prepare('INSERT OR IGNORE INTO memory_lexical VALUES(?,?,?)');
   const remove=db.prepare('DELETE FROM memory_lexical_dirty WHERE id=?');
   for(const row of pending){
-    const body=JSON.parse(row.body);
-    insert.run('key',normal(row.id),row.id);
-    if(body.status!=='deleted')for(const term of words([row.id,body.text,...(body.tags||[]),...(body.symbols||[]),...(body.files||[])].join(' ')))insert.run('term',term,row.id);
-    else for(const term of words(row.id))insert.run('term',term,row.id);
+    const body=redactValue(JSON.parse(row.body));
+    insert.run('key',normal(redactValue(row.id)),row.id);
+    if(body.status!=='deleted')for(const term of words([redactValue(row.id),body.text,...(body.tags||[]),...(body.symbols||[]),...(body.files||[])].join(' ')))insert.run('term',term,row.id);
+    else for(const term of words(redactValue(row.id)))insert.run('term',term,row.id);
     remove.run(row.id);
   }
 };

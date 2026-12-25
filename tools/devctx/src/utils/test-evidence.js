@@ -23,11 +23,12 @@ export const parseTestCounts = (output) => {
     return { format: 'node-spec', total: specTotal, passed, failed, executed: specTotal===0?0:passed !== null && failed !== null ? passed + failed : null };
   }
   // Jest/Vitest summaries have totals or a single passed count.
-  const js = [...text.matchAll(/^\s*Tests\s*:\s*(.+)$/gim)].at(-1)?.[1];
+  const js = [...text.matchAll(/^\s*Tests(?:\s*:\s*|[ \t]+)([^\r\n]+)$/gim)].at(-1)?.[1];
   if (js) {
     const get = name => Number(js.match(new RegExp('(\\d+)\\s+' + name,'i'))?.[1] ?? 0);
     const passed = get('passed'), failed = get('failed'), skipped = get('skipped') + get('todo');
-    const total = get('total') || passed + failed + skipped;
+    const parenthesized=js.match(/\((\d+)\)\s*$/);
+    const total = get('total') || (parenthesized?Number(parenthesized[1]):passed + failed + skipped);
     if (total || /0 (?:total|passed|failed)/i.test(js)) return {format:'jest/vitest',total,passed,failed,executed:passed+failed};
   }
   const py = text.split('\n').reverse().find(line => /(?:\d+ (?:passed|failed|skipped|deselected|errors?)|no tests ran).+in [\d.]+s/i.test(line));

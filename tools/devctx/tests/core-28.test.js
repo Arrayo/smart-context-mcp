@@ -364,7 +364,7 @@ test('optional navigation reports missing ripgrep without making it a core insta
   assert.equal(nav.status,1);
   assert.match(nav.stderr,/Optional navigation requires ripgrep/);
   const core=spawnSync(process.execPath,[path.join(packageRoot,'scripts/devctx-server.js'),'--version'],{cwd:root,env,encoding:'utf8',timeout:10000});
-  assert.equal(core.status,0);assert.match(core.stdout,/2\.8\.0/);
+  assert.equal(core.status,0);assert.match(core.stdout,/2\.8\.1/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(packageRoot,'package.json'),'utf8')).dependencies['@vscode/ripgrep'],undefined);
 });
 
@@ -798,4 +798,182 @@ test('missing test binaries fail early with actionable guidance, without changin
   const result=spawnSync(process.execPath,[path.join(packageRoot,'tests','check-prerequisites.mjs')],{cwd:root,env,encoding:'utf8'});
   assert.equal(result.status,1);assert.match(result.stderr,/Missing\/unavailable: git, rg/);
   assert.match(result.stderr,/npm run test:core do not require ripgrep/);
+});
+
+test('2.8.1: redact credential variants across task, lesson, evidence and global writes',t=>{
+  const f=fixture(t),repo={...f.repo,globalEnabled:true,globalFile:path.join(f.dir,'global.sqlite'),globalLegacy:path.join(f.dir,'missing.db')};
+  // Invented tokens, never actual credentials.
+  const secrets=['sk-ant-'+ 'A'.repeat(30),'glpat-'+ 'B'.repeat(24),'P@ss with space!','fakePassword456','testBearer'+ 'C'.repeat(20)];
+  const text='Provider '+secrets[0]+'; '+secrets[1]+'; password="'+secrets[2]+'"; password='+secrets[3]+'; Authorization: Bearer '+secrets[4];
+  const started=task(repo,{action:'start',ticket:'APP-981',goal:text});
+  assert.ok(started.redactionWarning);
+  const a=started.task;
+  const checkpoint=task(repo,{action:'save',taskId:a.taskId,expectedRevision:a.revision,update:{nextStep:text,decisions:[text],attempts:[text],lessons:[{key:'redaction',text,evidence:text,outcome:'failed',tags:[text]}]}});
+  assert.ok(checkpoint.redactionWarning);
+  const evidence=task(repo,{action:'record_test',taskId:a.taskId,test:{command:'npm test --token '+secrets[1],exitCode:0,output:'Tests  1 passed (1)\n'+text}});
+  assert.equal(evidence.evidence.status,'passed');assert.ok(evidence.redactionWarning);
+  const global=learn(repo,'global-redaction',text,{scope:'global',files:[],evidence:text,tags:[text]});
+  assert.ok(global.redactionWarning);
+  assert.throws(()=>learn(repo,secrets[0],'Unsafe identifier'),/Potential secret/);
+  assert.throws(()=>learn(repo,'unsafe-anchor','Unsafe anchor',{symbols:[secrets[1]]}),/Potential secret/);
+  const payloads=[task(repo,{action:'get',taskId:a.taskId}),get(repo,'redaction'),memory(repo,{action:'get',scope:'global',key:'global-redaction'}),evidence];
+  for(const scope of ['project','global'])openStore(repo,scope,db=>{
+    for(const table of ['tasks','memory','aliases','revisions','evidence']){
+      payloads.push(db.prepare('SELECT * FROM '+table).all());
+    }
+  });
+  const serialized=JSON.stringify(payloads);
+  for(const secret of secrets)assert.ok(!serialized.includes(secret),'fake credential persisted or returned');
+  assert.match(serialized,/REDACTED/);
+});
+
+test('2.8.1: lexical recall recognizes plurals, inflections and Spanish technical vocabulary after reindex',t=>{
+  const {repo}=fixture(t);
+  learn(repo,'ui-behavior','The dropdown closes when the button loses focus.',{files:[]});
+  learn(repo,'database-problem','SQLite crashes during transaction rollback.',{files:[]});
+  learn(repo,'unrelated','Use a different CSS breakpoint for the menu.',{files:[]});
+  openStore(repo,'project',db=>{
+    db.exec("DELETE FROM memory_lexical; DELETE FROM memory_lexical_dirty; DELETE FROM meta WHERE key='memory_lexical_index_v2'; INSERT OR REPLACE INTO meta VALUES ('memory_lexical_index_v1','1')");
+  });
+  for(const [query,key] of [['dropdowns closing','ui-behavior'],['sqlite crash','database-problem'],['desplegable cierra botón','ui-behavior'],['sqlite cuelgues','database-problem']]){
+    assert.equal(memory(repo,{action:'search',query}).entries[0]?.key,key,query);
+  }
+  assert.equal(memory(repo,{action:'search',query:'kubernetes pod'}).total,0);
+});
+
+test('2.8.1: prose punctuation duplicates and complementary approaches do not imply contradictions',t=>{
+  const {repo}=fixture(t);
+  learn(repo,'worked','Use real clock for flaky timer tests.');
+  assert.equal(learn(repo,'punctuation-alias','Use real clock for flaky timer tests').duplicateOf,'worked');
+  const failed=learn(repo,'failed','Use fake clock for flaky timer tests.',{outcome:'failed'});
+  assert.equal(failed.possibleRelated.some(entry=>entry.possibleContradiction),false);
+  assert.equal(get(repo,'worked').entry.recommendation,'candidate');
+  const contradiction=learn(repo,'contradiction','Do not use real clock for flaky timer tests.',{outcome:'failed'});
+  assert.ok(contradiction.possibleRelated.some(entry=>entry.possibleContradiction&&entry.key==='worked'));
+  learn(repo,'code-a','Use value foo.bar.');
+  assert.notEqual(learn(repo,'code-b','Use value foo.bar').duplicateOf,'code-a');
+});
+
+test('2.8.1: append preserves lists, explicit replacement reports removed entries and pending work prevents completion',t=>{
+  const {repo}=fixture(t);
+  const a=save(repo,start(repo,'Pending task'),{decisions:['Old decision'],questions:['Open question'],nextStep:'JPY'});
+  const appended=task(repo,{action:'save',taskId:a.taskId,expectedRevision:a.revision,update:{append:{decisions:['New decision','Old decision']}}});
+  assert.deepEqual(appended.listChanges,[{field:'decisions',operation:'append',added:1,total:2}]);
+  const full=task(repo,{action:'get',taskId:a.taskId}).task;
+  assert.deepEqual(full.decisions,['Old decision','New decision']);
+  assert.throws(()=>task(repo,{action:'save',taskId:a.taskId,expectedRevision:full.revision,update:{decisions:[],append:{decisions:['Conflicting']}}}),/replace and append/);
+  assert.throws(()=>task(repo,{action:'close',taskId:a.taskId,expectedRevision:full.revision,update:{questions:[],status:'completed'}}),/nextStep/);
+  const closed=task(repo,{action:'close',taskId:a.taskId,expectedRevision:full.revision,update:{questions:[],decisions:['New decision'],nextStep:'',status:'completed'}});
+  assert.deepEqual(closed.listChanges.map(x=>[x.field,x.removed]),[['questions',1],['decisions',1]]);
+});
+
+test('2.8.1: Vitest counts, matching declarations, evidence idempotence and pipeline uncertainty',async t=>{
+  const f=fixture(t);
+  const {handleHook}=await import('../src/core/hooks.js');
+  const event=(name,extra)=>handleHook(repository(f.root),{session_id:'test-281',hook_event_name:name,...extra});
+  event('UserPromptSubmit',{prompt:'APP-982'});
+  const a=task(f.repo,{action:'list'}).tasks[0];
+  const output=' Test Files  2 passed (2)\n      Tests  4 passed | 1 skipped (5)\n';
+  const counts={total:5,executed:4,passed:4,failed:0};
+  const args={action:'record_test',taskId:a.taskId,test:{command:'npx vitest run',exitCode:0,output,counts}};
+  const first=task(f.repo,args).evidence;
+  assert.equal(first.status,'passed');assert.deepEqual(first.counts,counts);
+  const retry=task(f.repo,args).evidence;
+  assert.equal(retry.id,first.id);assert.equal(retry.unchanged,true);
+  assert.throws(()=>task(f.repo,{...args,test:{...args.test,counts:{total:5,executed:5,passed:5,failed:0}}}),/contradict/);
+  const piped={tool_name:'Bash',tool_input:{command:'npx vitest run | tail -20'},tool_response:{exit_code:0,stdout:output}};
+  event('PostToolUse',{...piped,tool_use_id:'pipe-1'});
+  let result=task(f.repo,{action:'evidence',taskId:a.taskId});
+  assert.equal(result.evidence[0].status,'completed_unverified');
+  assert.equal(result.evidence[0].exitCode,null);
+  event('PostToolUse',{...piped,tool_use_id:'pipe-2',tool_response:{...piped.tool_response,runner_exit_code:0}});
+  result=task(f.repo,{action:'evidence',taskId:a.taskId});
+  assert.equal(result.evidence[0].status,'passed');assert.equal(result.total,3);
+});
+
+test('2.8.1: init detects obsolete custom blocking hooks without rewriting them',t=>{
+  const f=fixture(t),home=path.join(f.dir,'home'),hooks=path.join(home,'.claude','hooks');
+  fs.mkdirSync(hooks,{recursive:true});
+  const gate=path.join(hooks,'devctx_gate.py'),original='if action != "smart_turn":\n    exit(2)\n';
+  fs.writeFileSync(gate,original);
+  const skill=path.join(home,'.claude','skills','devctx','SKILL.md');fs.mkdirSync(path.dirname(skill),{recursive:true});fs.writeFileSync(skill,'Use smart_resume to continue.');
+  const run=options=>spawnSync(process.execPath,[path.join(packageRoot,'scripts','init-clients.js'),'--target',f.root,'--clients','claude',...options],{env:{...process.env,HOME:home,USERPROFILE:home},encoding:'utf8'});
+  const install=run([]);assert.equal(install.status,0);assert.match(install.stderr,/Legacy DevCtx references.*devctx_gate/);assert.match(install.stderr,/SKILL\.md/);assert.equal(fs.readFileSync(skill,'utf8'),'Use smart_resume to continue.');
+  assert.equal(fs.readFileSync(gate,'utf8'),original);
+  const check=run(['--check']);assert.equal(check.status,1);assert.match(check.stderr,/Remove hard gates/);
+  fs.writeFileSync(gate,'# nonblocking custom hook\n');fs.writeFileSync(skill,'Use smart_task.');
+  assert.equal(run(['--check']).status,0);
+});
+
+test('2.8.1: graph resolves package imports and workspace dependencies, caches unchanged review and detects changed functions',async t=>{
+  const f=fixture(t),write=(file,text)=>{const absolute=path.join(f.root,file);fs.mkdirSync(path.dirname(absolute),{recursive:true});fs.writeFileSync(absolute,text);};
+  write('package.json',JSON.stringify({name:'app',imports:{'#sherpa/*':'./src/*.js'},dependencies:{'@local/price':'workspace:*'}}));
+  write('src/price.js','export function total(a,b) {\n const local = a + b;\n return local;\n}\nexport function removed() { return 1; }\n');
+  write('src/caller.js','import {total,removed} from "#sherpa/price";\nexport const x=total(1,2)+removed();\n');
+  write('packages/lib/package.json',JSON.stringify({name:'@local/price',exports:'./index.js'}));
+  write('packages/lib/index.js','export const compute=()=>1;\n');
+  write('src/workspace-caller.js','import {compute} from "@local/price";\nexport const cost=compute();\n');
+  write('src/dead.js','export function gone(){return 1;}\n');
+  write('src/dead-caller.js','import {gone} from "#sherpa/dead";\nexport const value=gone();\n');
+  git(f.root,'add','.');git(f.root,'commit','-m','Alias fixtures');
+  write('src/price.js','export function total(b,a) {\n const local = a - b;\n return local;\n}\n');
+  write('packages/lib/index.js','export const compute=()=>2;\n');
+  fs.unlinkSync(path.join(f.root,'src/dead.js'));
+  const transport=new StdioClientTransport({command:process.execPath,args:[path.join(packageRoot,'scripts/devctx-server.js')],cwd:f.root,env:{...process.env,DEVCTX_PROJECT_ROOT:f.root},stderr:'pipe'});
+  const client=new Client({name:'review-281',version:'1'});t.after(()=>client.close());await client.connect(transport);
+  const call=async()=>JSON.parse((await client.callTool({name:'smart_review',arguments:{}})).content[0].text);
+  const first=await call(),price=first.files.find(file=>file.path==='src/price.js'),workspace=first.files.find(file=>file.path==='packages/lib/index.js');
+  assert.ok(first.reviewPerformed);assert.equal(first.indexReuse,'full_build');
+  assert.ok(price.callers.includes('src/caller.js'));assert.ok(workspace.callers.includes('src/workspace-caller.js'));
+  const deleted=first.files.find(file=>file.path==='src/dead.js');
+  assert.ok(deleted.callers.includes('src/dead-caller.js'));assert.ok(deleted.issues.some(issue=>issue.kind==='removed-export-imported'));
+  assert.ok(price.changedSymbols.includes('total'));assert.ok(!price.changedSymbols.includes('local'));
+  assert.ok(price.issues.some(issue=>issue.kind==='parameter-order-changed'));assert.ok(price.issues.some(issue=>issue.kind==='removed-export-imported'));
+  assert.match(first.hints.join(' '),/current verification is not established/);
+  assert.equal((await call()).indexReuse,'same_snapshot');
+  const a=start(repository(f.root),'Review evidence','APP-983');
+  task(repository(f.root),{action:'record_test',taskId:a.taskId,test:{command:'npm test',exitCode:0,counts:{total:1,executed:1,passed:1,failed:0}}});
+  write('src/new-caller.js','import {total} from "#sherpa/price";\nexport const n=total(3,4);\n');
+  const next=await call();assert.equal(next.indexReuse,'incremental_refresh');assert.ok(next.files.find(file=>file.path==='src/price.js').callers.includes('src/new-caller.js'));assert.match(next.hints.join(' '),/passed \/ stale/);
+});
+
+test('2.8.1: changed-code heuristics report risky removals and never expose the detected secret',async ()=>{
+  const {detectIssuesInDiff}=await import('../src/review/heuristics.js');
+  const fake='sk-ant-'+'Z'.repeat(30);
+  const diff='@@ -1,5 +1,5 @@\n-  await load();\n-  if (value == null) return;\n-  for (let i=0;i<items.length;i++) {\n+  load();\n+  for (let i=0;i<items.length-1;i++) {\n+  const key = "'+fake+'";\n';
+  const issues=detectIssuesInDiff(diff,{relPath:'src/example.js'});
+  for(const kind of ['await-removed','guard-removed','loop-boundary-changed','hardcoded-secret'])assert.ok(issues.some(issue=>issue.kind===kind),kind);
+  assert.ok(!JSON.stringify(issues).includes(fake));
+  assert.equal(detectIssuesInDiff('@@ -0,0 +1 @@\n+ const token = process.env.TOKEN;', {relPath:'src/example.js'}).some(issue=>issue.kind==='hardcoded-secret'),false);
+});
+
+test('2.8.1: existing plaintext is masked on reads without deleting the original knowledge',t=>{
+  const {repo}=fixture(t),fake='glpat-'+'L'.repeat(24);
+  learn(repo,'old-secret','Old note');
+  openStore(repo,'project',db=>{
+    const row=db.prepare("SELECT body FROM memory WHERE id='old-secret'").get();
+    const body=JSON.parse(row.body);body.text='Old note '+fake;body.evidence='password=legacy-secret-value';
+    db.prepare("UPDATE memory SET body=? WHERE id='old-secret'").run(JSON.stringify(body));
+    db.prepare('INSERT INTO revisions VALUES (?,?,?)').run('old-secret',1,JSON.stringify(body));
+  });
+  const result=get(repo,'old-secret');
+  assert.match(result.entry.text,/REDACTED/);
+  assert.ok(!JSON.stringify(result).includes(fake));assert.ok(!JSON.stringify(result).includes('legacy-secret-value'));
+  openStore(repo,'project',db=>{
+    assert.match(db.prepare("SELECT body FROM memory WHERE id='old-secret'").get().body,new RegExp(fake));
+    assert.equal(db.prepare("SELECT count(*) AS total FROM revisions WHERE id='old-secret'").get().total,1);
+  });
+});
+
+test('2.8.1: evidence retries with equivalent output/counts deduplicate but distinct identified runs remain distinct',t=>{
+  const {repo}=fixture(t),a=start(repo,'Verify distinct runs');
+  const base={command:'npx vitest run',exitCode:0};
+  const record=test=>task(repo,{action:'record_test',taskId:a.taskId,test:{...base,...test}}).evidence;
+  const first=record({output:'Tests  2 passed (2)'});
+  const retry=record({counts:{total:2,executed:2,passed:2,failed:0}});
+  assert.equal(first.id,retry.id);assert.equal(retry.unchanged,true);
+  const aRun=record({evidenceId:'run-one',output:'Tests  2 passed (2)'});
+  const bRun=record({evidenceId:'run-two',output:'Tests  2 passed (2)'});
+  assert.notEqual(aRun.id,bRun.id);
+  assert.equal(task(repo,{action:'evidence',taskId:a.taskId}).total,3);
 });

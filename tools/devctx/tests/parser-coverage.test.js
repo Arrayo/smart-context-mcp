@@ -172,7 +172,7 @@ describe('go parser :: extended coverage', () => {
   });
 });
 
-describe('index version :: bumped to 9 for configured import graph', () => {
+describe('index version :: bumped to 10 for local package import graph', () => {
   let tmp;
   let savedRoot;
 
@@ -190,8 +190,8 @@ describe('index version :: bumped to 9 for configured import graph', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('persists index.version = 9', () => {
+  it('persists index.version = 10', () => {
     const idx = loadIndex(tmp);
-    assert.equal(idx.version, 9);
+    assert.equal(idx.version, 10);
   });
 });

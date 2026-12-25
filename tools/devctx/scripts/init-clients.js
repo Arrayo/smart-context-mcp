@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { instructions } from '../src/server.js';
+import { instructions, version } from '../src/server.js';
 
 const dir=fileURLToPath(new URL('../',import.meta.url));
 const supported=['claude','codex','cursor','qwen'];
@@ -48,7 +49,7 @@ const configureJson=(relative)=>{
 };
 const md=(relative)=>{
   const old=read(path.join(root,relative)), start='<!-- devctx:start -->',end='<!-- devctx:end -->';
-  const content=start+'\n## DevCtx 2.8 — technical memory\n\n'+instructions+'\n'+end;
+  const content=start+'\n## DevCtx '+version+' — technical memory\n\n'+instructions+'\n'+end;
   const a=old.indexOf(start),b=old.indexOf(end);
   if((a>=0)!==(b>=0)||b>=0&&b<a)throw new Error('Malformed DevCtx markers in '+relative+'; repair manually.');
   write(relative,a>=0?old.slice(0,a)+content+old.slice(b+end.length):old.trimEnd()+(old.trim()?'\n\n':'')+content+'\n');
@@ -109,7 +110,29 @@ if(options.clients.includes('cursor'))cursor();
 if(options.clients.includes('qwen'))configureJson('.qwen/settings.json');
 const ignore=read(path.join(root,'.gitignore'));
 if(!ignore.split(/\r?\n/).some(line=>line.trim()==='.devctx/'||line.trim()==='.devctx'))write('.gitignore',ignore.trimEnd()+(ignore.trim()?'\n':'')+'.devctx/\n');
+// Do not rewrite custom/global gate scripts or unrelated agent rules. An
+// old hard gate may block editing even though its tool no longer exists.
+const obsolete=/\b(?:smart_turn|smart_resume|smart_summary|smart_status|smart_knowledge|global_memory|smart_shell|smart_edit|smart_read_batch|smart_output|smart_metrics|smart_playbook|warm_cache|build_index)\b/;
+const warnings=new Set();
+const inspectLegacy=file=>{
+  try{
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.size>256*1024)return;
+    const content=read(file).replace(/<!-- devctx:start -->[\s\S]*?<!-- devctx:end -->/g,'');
+    if(obsolete.test(content))warnings.add(file);
+  }catch{/* missing/unreadable personal file */}
+};
+for(const base of new Set([root,os.homedir()])){
+  for(const name of ['CLAUDE.md','AGENTS.md','.claude/CLAUDE.md','.claude/settings.json','.claude/settings.local.json'])inspectLegacy(path.join(base,name));
+  const folder=path.join(base,'.claude','hooks');
+  try{for(const name of fs.readdirSync(folder))if(/devctx|smart.context/i.test(name))inspectLegacy(path.join(folder,name));}catch{/* optional */}
+  const skills=path.join(base,'.claude','skills');
+  try{for(const entry of fs.readdirSync(skills,{withFileTypes:true}).filter(entry=>entry.isDirectory()).slice(0,200))inspectLegacy(path.join(skills,entry.name,'SKILL.md'));}catch{/* optional */}
+  const commands=path.join(base,'.claude','commands');
+  try{for(const file of fs.readdirSync(commands).filter(file=>file.endsWith('.md')).slice(0,200))inspectLegacy(path.join(commands,file));}catch{/* optional */}
+}
+for(const file of warnings)console.warn('Legacy DevCtx references in '+file+'; update custom instructions/hooks to smart_task/smart_memory/smart_review. Remove hard gates; custom file preserved.');
 // No new mandatory Git/client hooks; existing safety guards remain intact.
 try {execFileSync('git',['rev-parse','--show-toplevel'],{cwd:root,stdio:'ignore'});}catch{console.log('No Git repository detected; memory will be local to this directory.');}
-if(options.check&&changes)process.exitCode=1;
+if(options.check&&(changes||warnings.size))process.exitCode=1;
 console.log(changes+' configuration change(s).');

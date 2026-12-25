@@ -1,4 +1,4 @@
-# Smart Context MCP 2.8.0 — DevCtx
+# Smart Context MCP 2.8.1 — DevCtx
 
 **Persistent technical memory and ticket continuity for coding agents.**
 
@@ -6,18 +6,27 @@ DevCtx helps an agent resume work without having to reconstruct every previous d
 
 Version 2.8.0 deliberately focuses on a three-tool core. It replaces the broader 2.7 API with task continuity, durable knowledge and change review. No claimed token-savings percentage, forced task calls or background code indexing.
 
+### What changes in 2.8.1
+
+- Safe additive task checkpoints and explicit replacement counts; completing a ticket requires clearing its next step and unresolved items.
+- Best-effort credential redaction before new task, memory and evidence writes; suspicious identifiers/anchors are rejected. Historical values are masked on read, but previously stored databases and backups are not automatically purged.
+- Better English inflection and technical Spanish/English recall, conservative prose punctuation deduplication and fewer false contradiction warnings.
+- Test evidence accepts output and counts together when consistent, parses Vitest summaries, deduplicates identical anonymous reports of the same snapshot, and captures simple test pipelines without mistaking the filter's exit status for a runner's.
+- Review resolves declared local package imports (including `#alias/*`) and local package dependencies, reuses the index for unchanged Git snapshots, reports changed functions and potential interface/logic risks, and explicitly flags missing or stale test evidence.
+- The initializer detects obsolete DevCtx references in common custom Claude hooks and instructions; it preserves user files rather than rewriting them. The core remains three tools.
+
 ## Quick start
 
-Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.0**.
+Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.1**.
 
 ```bash
-npm install -g smart-context-mcp@2.8.0
+npm install -g smart-context-mcp@2.8.1
 smart-context-server --version
 # Run from the project directory:
 smart-context-init --target . --clients all
 ```
 
-Restart or reload your coding client after setup. To configure only one client, use `--clients claude`, `codex`, `cursor` or `qwen`. To inspect configuration changes without writing them, use `--dry-run`; to check whether managed files are current, use `--check`.
+Restart or reload your coding client after setup. To configure only one client, use `--clients claude`, `codex`, `cursor` or `qwen`. To inspect configuration changes without writing them, use `--dry-run`; to check whether managed files are current, use `--check`. This check also warns about obsolete DevCtx tool names in common custom hooks and instruction files. If you have a personal gate requiring `smart_turn` or `smart_resume`, remove that mandatory gate or adapt it to the new tools without blocking work. DevCtx never edits your custom gate automatically.
 
 For another stdio MCP client, configure `smart-context-server` as its command and set `DEVCTX_PROJECT_ROOT` to the project directory. The server exposes exactly these three tools:
 
@@ -41,10 +50,10 @@ The same ticket can be resumed from another linked Git worktree or in another la
 For agents and MCP client developers:
 
 1. Start or resume using `smart_task(action="start", ticket="FRONT-1550", goal="...")`. The response includes a persistent task ID and revision. A compact resume preview counts omitted items; full details remain available through `get`.
-2. Save decisions, failed attempts, questions, blockers and next steps with `smart_task(action="save", taskId, expectedRevision, update)`. Fields omitted are preserved; an explicitly empty array clears that field. Use `update.lessons` to save explicitly curated reusable knowledge atomically with the checkpoint.
+2. Save decisions, failed attempts, questions, blockers and next steps with `smart_task(action="save", taskId, expectedRevision, update)`. Fields omitted are preserved; use `update.append: {decisions: ["new decision"]}` to add unique items, or use the ordinary list field to replace it explicitly. An explicitly empty array clears that field. Replacement reports how many entries were removed. Use `update.lessons` to save explicitly curated reusable knowledge atomically with the checkpoint.
 3. Save durable knowledge separately with `smart_memory(action="save", key, text, evidence, outcome, files, symbols, tags)`. Use a stable key and `expectedRevision` when revising existing content. Use `outcome="failed"` for failed approaches, attach `evidenceId` when appropriate, and tag known traps with `pitfall`.
-4. Record externally run tests via `smart_task(action="record_test", taskId, test={command,exitCode,output})` if a hook did not capture them. External declarations are not independent verification by DevCtx.
-5. On session close, checkpoint open items with `action="close"`; set `update.status="completed"` only when the ticket is actually resolved. `reset` and `archive` preserve the task, memory and evidence.
+4. Record externally run tests via `smart_task(action="record_test", taskId, test={command,exitCode,output,counts})` if a hook did not capture them. Provide output and/or counts; they must agree if both are supplied. External declarations are not independent verification by DevCtx.
+5. On session close, checkpoint open items with `action="close"`; set `update.status="completed"` only when the ticket is actually resolved: clear questions, blockers, waitingFor and nextStep. `reset` and `archive` preserve the task, memory and evidence.
 
 There is no implicit global active session. Task checkpoint writes require the exact task ID and optimistic revision. Inspecting another task with `get` does not switch the automatic hook binding. List, activity and evidence views expose pagination.
 
@@ -53,8 +62,8 @@ There is no implicit global active session. Task checkpoint writes require the e
 - **One repository, one database.** Linked Git worktrees share task state, knowledge and evidence. File freshness is evaluated against the current worktree.
 - **No expiry by age.** Memory saved explicitly does not disappear merely because it is old. Invalidated content stays available as historical avoid guidance, and revisions remain in history until explicit deletion. Resetting or archiving a ticket does not delete its durable knowledge.
 - **Learn from failures.** Lessons can be worked, failed, partial or unverified. Failed or invalidated lessons are returned with historical avoid guidance, not as successful solutions. Routine task status belongs in a task checkpoint, not permanent memory.
-- **Update rather than accumulate.** Exact duplicates (same text, outcome, file and symbol references) alias to the existing key. Revisions are retained until explicit deletion. Possible paraphrases and contradictions are flagged for review, not automatically merged.
-- **Recall by actual context.** Exact file/symbol matches take precedence over lexical matches when available. Lexical fallback uses weighting and a limited bilingual technical vocabulary, not embeddings or general semantic translation.
+- **Update rather than accumulate.** Exact duplicates (same text, outcome, file and symbol references), including a trailing period difference in simple prose, alias to the existing key. Revisions are retained until explicit deletion. Possible paraphrases and contradictions are flagged for review, not automatically merged.
+- **Recall by actual context.** Exact file/symbol matches take precedence over lexical matches when available. Lexical fallback uses weighting, conservative inflection reduction and a limited bilingual technical vocabulary, not embeddings or general semantic translation.
 - **Evidence and freshness.** File hashes detect changed evidence; unchanged files are not proof that a solution works today. A linked non-passing test cannot support a worked lesson; stale linked evidence downgrades a recommendation to recheck. Review summarizes historical evidence and does not execute tests or prove coverage.
 - **Concurrent checkpoints.** Optimistic revisions reject stale writes. SQLite retries lock acquisition within a bounded budget (up to 30 seconds for ordinary calls, much shorter for hooks); transaction bodies are never replayed to resolve lock contention. Git inspection happens before the writer lock for explicit checkpoints.
 
@@ -72,9 +81,23 @@ There is no implicit global active session. Task checkpoint writes require the e
 
 Ambiguous multi-ticket prompts pause automatic attribution until a ticket is selected. Changing branches pauses attribution to the previous task. Managed configurations prefer the actual launch worktree only if Git proves it belongs to the configured repository; otherwise they keep the configured root.
 
-**Limits:** MCP alone cannot intercept every action in every coding client. Hooks see only the events delivered by the client and may miss arbitrary shell edits, unusual test commands, external executions or events lost when a hook times out. Test commands without an explicit exit code are marked incomplete, not proven passed. Agents still need to record decisions and failed approaches explicitly; DevCtx does not mine private chat transcripts. Manual checkpoints and declared test registration are available on every supported client.
+**Limits:** MCP alone cannot intercept every action in every coding client. Hooks see only the events delivered by the client and may miss arbitrary shell edits, unusual test commands, external executions or events lost when a hook times out. Test commands without an explicit runner exit code are marked incomplete, not proven passed. For a simple pipeline such as `npx vitest run | tail -20`, the shell exit code is not treated as the runner exit code. Agents still need to record decisions and failed approaches explicitly; DevCtx does not mine private chat transcripts. Manual checkpoints and declared test registration are available on every supported client.
+
+## Security and review limitations
+
+Credential redaction is best-effort, not a secret scanner or a substitute for secret management. Do not put credentials in task or memory inputs. Existing 2.8.0 SQLite data, source databases, backups and previously generated indexes may still contain plaintext; revoke exposed credentials and use a deliberate backup/remediation process if needed. No automatic deletion or destructive migration is performed.
+
+Review is a static, bounded aid, not a compiler or comprehensive security/logic scan. Potential callers are based on resolvable imports, not a guaranteed call graph. Unsupported/dynamic aliases, ambiguous package conditions, ignored files and indirect dispatch can be missed. Review caches an index only on matching captured Git working-tree snapshots; unavailable snapshots force a refresh. Snapshots do not cover ignored files, environment or external services.
 
 ## Verified results
+
+### 2.8.1 targeted reliability and review benchmark
+
+The 500-session lifecycle test passed locally across 100 tickets, five linked worktrees and 25 independent MCP server processes: 400 resumptions, 100 native test executions recorded as declared evidence, 100 historical revision checks, 11 stale-knowledge checks, 200 avoid-guidance checks and successful SQLite integrity checks.
+
+Run `npm run eval:review` from the source checkout to reproduce the isolated 1,500-file synthetic alias benchmark. All 1,499 declared imports were resolved. One local Node 24 run measured 2.48 s for the initial build/review, 0.40 s for an unchanged snapshot and 0.87 s after a file edit; the generated index was about 0.70 MB. Timing varies by repository and machine; these results do not describe a large production monorepo.
+
+### Historical 2.8.0 baseline
 
 The following results were measured against the [2.8.0 hardened implementation](https://github.com/Arrayo/smart-context-mcp/commit/fe947d192ae24d99fcc122ec12371ffad8d62e5b) on 25 December 2026.
 
@@ -152,6 +175,7 @@ npm run eval:reliability
 npm run eval:navigation
 npm run eval:scale
 npm run eval:year
+npm run eval:review
 ```
 
 Install Git and ripgrep before running the full source test suite (including the navigation tests) or publishing from source; on Ubuntu/WSL, install ripgrep with `sudo apt install ripgrep`. The test preflight reports missing binaries and does not skip any tests. Installing the core from npm and running `npm run test:core` do not require ripgrep. The scale and year evaluations are longer-running, on-demand tests. The source checkout includes the evaluation scripts; the published runtime package does not ship the test harnesses. Core regression coverage includes process termination during an uncommitted transaction, migrations, concurrent writes, worktree isolation, ticket resume, explicitly closed questions and synthetic hook events.

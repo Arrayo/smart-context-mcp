@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import ts from 'typescript';
+import { redactSecrets } from './global-memory/scrub.js';
 import { createConfiguredImportResolver } from './utils/import-resolution.js';
 import { extractHttpContracts } from './utils/http-contracts.js';
 import { isBinaryBuffer, resolveSafePath } from './utils/fs.js';
@@ -9,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { IGNORED_DIRS, IGNORED_FILE_NAMES, IGNORED_FILE_PATTERNS } from './config/ignored-paths.js';
 import { getParser } from './parsers/registry.js';
 
-const INDEX_VERSION = 9;
+const INDEX_VERSION = 10;
 const MAX_INDEX_FILE_BYTES = 512 * 1024;
 const ignoredFiles = new Set(IGNORED_FILE_NAMES);
 
@@ -19,7 +20,7 @@ const MAX_SNIPPET_LINES = 3;
 
 const trimSignature = (raw) => {
   if (!raw) return undefined;
-  const condensed = raw.replace(/\s+/g, ' ').trim();
+  const condensed = redactSecrets(raw).replace(/\s+/g, ' ').trim();
   return condensed.length > MAX_SIGNATURE_LEN
     ? condensed.substring(0, MAX_SIGNATURE_LEN) + '...'
     : condensed;
@@ -27,7 +28,7 @@ const trimSignature = (raw) => {
 
 const trimSnippet = (raw) => {
   if (!raw) return undefined;
-  const condensed = raw.replace(/\s+/g, ' ').trim();
+  const condensed = redactSecrets(raw).replace(/\s+/g, ' ').trim();
   return condensed.length > MAX_SNIPPET_LEN
     ? condensed.substring(0, MAX_SNIPPET_LEN) + '...'
     : condensed;
@@ -890,7 +891,7 @@ const readIndexEntry = (fullPath, stat = fs.lstatSync(fullPath)) => {
   const text=buffer.toString('utf8');
   const { symbols, imports, exports } = extractFileInfo(fullPath, text);
   const contracts=/\.[cm]?[jt]sx?$/i.test(fullPath)?extractHttpContracts(text):[];
-  if (!symbols.length && !imports.length && !contracts.length) return null;
+  if (!symbols.length && !imports.length && !exports.length && !contracts.length) return null;
   return { mtime: Math.floor(stat.mtimeMs), size: stat.size,
     ctime: stat.ctimeMs, symbols, imports, exports, ...(contracts.length?{contracts}: {}) };
 };

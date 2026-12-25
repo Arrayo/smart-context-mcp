@@ -1,13 +1,13 @@
 import { openStore, json, parse, now } from './database.js';
 import { fingerprintFiles, safeRelative } from './repository.js';
-import { clean, normal, words, negated } from './text.js';
+import { clean, normal, words, negated, safeRequest, redactValue, reportRedaction } from './text.js';
 import { evidenceView } from './verification.js';
 import { refreshMemoryLexical } from './memory-index.js';
 
-const rowBody = row => parse(row.body);
+const rowBody = row => redactValue(parse(row.body));
 const canonical = (db,id) => db.prepare('SELECT id FROM aliases WHERE alias=?').get(id)?.id || id;
 const getRow = (db,id) => db.prepare('SELECT * FROM memory WHERE id=?').get(canonical(db,id));
-// Code identifiers, literals and casing can carry technical meaning. Only exact text deduplicates.
+// Preserve case and code syntax. Only identical text or a plain prose final period may deduplicate.
 // SQLite filters file/symbol candidates before decoding or tokenizing JSON.
 // Keep the original body as the single source of truth (including old databases).
 const hasAnchor=field=>`id IN (SELECT id FROM memory_anchors WHERE kind='${field}' AND value IN (SELECT value FROM json_each(?)))`;
@@ -30,15 +30,16 @@ const relatedRows=(db,body,key,activeOnly=false)=>{
   }
   return selectRows(db,clauses.join(' AND '),params);
 };
+const proseVariant=text=>/^[\p{L}\p{N}][\p{L}\p{N} ,'’-]*[\p{L}\p{N}]\.?$/u.test(text)&&text.includes(' ')?(text.endsWith('.')?text.slice(0,-1):text+'.'):text;
 const exactDuplicate=(db,body)=>db.prepare(`
   SELECT * FROM memory
   WHERE COALESCE(json_extract(body,'$.status'),'')<>'deleted'
-    AND substr(json_extract(body,'$.text'),1,128)=substr(?,1,128)
-    AND json_extract(body,'$.text')=? AND json_extract(body,'$.outcome')=?
+    AND substr(json_extract(body,'$.text'),1,128) IN (substr(?,1,128),substr(?,1,128))
+    AND json_extract(body,'$.text') IN (?,?) AND json_extract(body,'$.outcome')=?
     AND COALESCE(json_extract(body,'$.files'),'[]')=?
     AND COALESCE(json_extract(body,'$.symbols'),'[]')=?
   ORDER BY updated DESC,id LIMIT 1
-`).get(body.text,body.text,body.outcome,json(body.files||[]),json(body.symbols||[]));
+`).get(body.text,proseVariant(body.text),body.text,proseVariant(body.text),body.outcome,json(body.files||[]),json(body.symbols||[]));
 const decorate = (row,repo,scope) => {
   const body=rowBody(row), files=body.files || [];
   const captured=body.fingerprints || {};
@@ -58,8 +59,12 @@ const related = (db,body,key,activeOnly=false) => {
     const score=common/Math.max(1,left.size+right.size-common);
     const sameSymbol=(body.symbols||[]).some(s=>(other.symbols||[]).includes(s));
     const sharedFile=(body.files||[]).some(f=>(other.files||[]).includes(f));
-    const contradiction=(negative!==negated(other.text)||(['worked','failed'].includes(body.outcome)&&['worked','failed'].includes(other.outcome)&&body.outcome!==other.outcome)) &&
-      (score>=0.45 || (sameSymbol&&score>=0.2));
+    const opposingOutcome=['worked','failed'].includes(body.outcome)&&['worked','failed'].includes(other.outcome)&&body.outcome!==other.outcome;
+    const polarity=new Set(['no','not','never','nunca','cannot','cant','sin','without','unsupported','unavailable','doesn','isn','failed','failure']);
+    const substantive=set=>[...set].filter(word=>!polarity.has(word));
+    const a=substantive(left), b=substantive(right), overlap=a.filter(word=>b.includes(word)).length;
+    const agreement=overlap/Math.max(1,new Set([...a,...b]).size);
+    const contradiction=overlap>0&&((negative!==negated(other.text)&&agreement>=0.75)||(opposingOutcome&&agreement===1));
     return {key:row.id,revision:row.revision,score,possibleContradiction:contradiction,status:other.status,outcome:other.outcome,sharedFile,sameSymbol,disjoint:false};
   }).filter(hit=>hit.score>=0.55 || hit.possibleContradiction || (hit.sameSymbol&&hit.score>=0.25))
     .sort((a,b)=>Number(b.possibleContradiction)-Number(a.possibleContradiction)||b.score-a.score).slice(0,8);
@@ -178,6 +183,7 @@ const checkRevision = (row,revision) => {
   if(!row && revision!==undefined) throw new Error('Memory key does not exist.');
 };
 export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') => {
+    args=safeRequest(args);
     const {action,key,expectedRevision,offset=0,limit=8}=args;
     if(action==='search') {
       if(!args.query?.trim()&&!args.files?.length&&!args.symbols?.length) throw new Error('Search requires query, files or symbols. Use list for inventory.');
@@ -212,7 +218,7 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
         db.prepare('UPDATE aliases SET details=NULL WHERE id=?').run(row.id);
         db.prepare('UPDATE memory SET body=?,revision=revision+1,updated=? WHERE id=?').run(json({text:'',status:'deleted',outcome:'unverified',evidence:clean(args.evidence),files:[],fingerprints:{}}),now(),row.id);
       } else {
-        db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(row.id,row.revision,row.body);
+        db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(row.id,row.revision,json(rowBody(row)));
         db.prepare('UPDATE memory SET body=?,revision=revision+1,updated=? WHERE id=?').run(json({...body,status:'invalidated',invalidationReason:clean(args.evidence)}),now(),row.id);
       }
       return {success:true,key:row.id,revision:row.revision+1,status:action==='delete'?'deleted':'invalidated',related:related(db,body,row.id)};
@@ -234,7 +240,7 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
     if(row&&row.body===json(body)&&(expectedRevision===undefined||expectedRevision===row.revision)) return {success:true,key:row.id,revision:row.revision,unchanged:true};
     checkRevision(row,expectedRevision);
     if(!row) {
-      const duplicate=exactDuplicate(db,body);
+      const duplicate=body.text.includes('[REDACTED]')?null:exactDuplicate(db,body);
       if(duplicate) {
         db.prepare('INSERT INTO aliases(alias,id,details) VALUES (?,?,?)').run(key,duplicate.id,json(body));
         return {success:true,key:duplicate.id,revision:duplicate.revision,duplicateOf:duplicate.id,unchanged:true,status:rowBody(duplicate).status};
@@ -242,9 +248,12 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
     }
     const warnings=related(db,body,row?.id||key);
     const id=row?.id||key, revision=(row?.revision||0)+1, at=now();
-    if(row) db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(id,row.revision,row.body);
+    if(row) db.prepare('INSERT INTO revisions VALUES (?,?,?)').run(id,row.revision,json(rowBody(row)));
     db.prepare('INSERT INTO memory VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,revision=excluded.revision,updated=excluded.updated')
       .run(id,json(body),revision,row?.created||at,at);
     return {success:true,key:id,revision,possibleRelated:warnings, ...(warnings.some(w=>w.possibleContradiction)?{warning:'Possible contradiction: inspect and reconcile; neither entry is automatically discarded.'}:{})};
 };
-export const memoryOperation=(repo,args)=>openStore(repo,args.scope||'project',db=>applyMemoryOperation(db,repo,args));
+export const memoryOperation=(repo,args)=>{
+  const sanitized=safeRequest(args);
+  return reportRedaction(openStore(repo,sanitized.scope||'project',db=>applyMemoryOperation(db,repo,sanitized)),json(sanitized)!==json(args));
+};

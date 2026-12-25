@@ -44,6 +44,9 @@ jobs:
       - name: Memory lifecycle stress gate (100 tickets / 500 task sessions)
         if: matrix.node-version == 22
         run: npm run eval:reliability
+      - name: Review import resolution and same-snapshot cache gate
+        if: matrix.node-version == 22
+        run: npm run eval:review
       - name: Optional navigation retrieval quality
         if: matrix.node-version == 22
         run: npm run eval:navigation

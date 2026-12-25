@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { projectRoot } from './utils/paths.js';
 import { loadIndexForQuery, buildIndexIncremental, persistIndex } from './index.js';
+import { snapshotWorkingTree } from './utils/test-evidence.js';
 import { execFileSync } from 'node:child_process';
 
 const INDEX_FRESHNESS_MS = 24 * 60 * 60 * 1000;
@@ -55,11 +56,13 @@ const log = (message) => {
 const buildsByRoot = new Map();
 
 export const ensureIndexReady = async (options = {}) => {
-  const { force = false, root = projectRoot } = options;
+  const { force = false, root = projectRoot, reviewSnapshot } = options;
   const key = path.resolve(root);
   const running = buildsByRoot.get(key);
   if (running) return running;
-  if (!force && loadIndexForQuery(root) && isIndexFresh(loadIndexMetadata(root), root)) {
+  const metadata=loadIndexMetadata(root);
+  if(reviewSnapshot&&loadIndexForQuery(root)?.reviewSnapshot===reviewSnapshot)return {status:'ready',cached:true};
+  if (!force && !reviewSnapshot && loadIndexForQuery(root) && isIndexFresh(metadata, root)) {
     return { status: 'ready', cached: true };
   }
 
@@ -69,12 +72,14 @@ export const ensureIndexReady = async (options = {}) => {
   const build = Promise.resolve().then(async () => {
     log('Building search index...');
     try {
-      const { index } = buildIndexIncremental(root);
+      const { index, stats } = buildIndexIncremental(root);
+      delete index.reviewSnapshot;
+      if(reviewSnapshot&&snapshotWorkingTree(root).hash===reviewSnapshot)index.reviewSnapshot=reviewSnapshot;
       if (!await persistIndex(index, root)) throw new Error('Could not persist index');
       const fileCount = Object.keys(index.files).length;
       saveIndexMetadata({ builtAt: Date.now(), gitHead: getGitHead(root), fileCount, version: index.version }, root);
       log('Index ready');
-      return { status: 'built', cached: false, fileCount };
+      return { status: 'built', cached: false, fileCount, stats };
     } catch (error) {
       log(`Index build failed: ${error.message}`);
       return { status: 'fallback', error: error.message };
