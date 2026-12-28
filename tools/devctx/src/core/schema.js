@@ -21,21 +21,21 @@ const counts=z.object({total:z.number().int().min(0),executed:z.number().int().m
 const test=z.object({command:line,exitCode:z.number().int(),counts:counts.optional(),output:z.string().max(1000000).optional(),
   commit:z.string().regex(/^[a-f0-9]{40,64}$/i).optional(),files:strings.optional(),evidenceId:identifier.optional()}).strict();
 export const taskSchema=z.object({
-  action:z.enum(['start','get','list','save','close','archive','reset','record_test','evidence','activity']),
-  taskId:identifier.optional(),ticket:identifier.optional(),branch:line.optional(),goal:line.optional(),newTask:z.boolean().optional(),
+  action:z.enum(['start','get','list','save','close','archive','reset','record_test','evidence','activity','overview']),
+  repository:line.optional(),taskId:identifier.optional(),ticket:identifier.optional(),branch:line.optional(),goal:line.optional(),newTask:z.boolean().optional(),
   expectedRevision:revision.optional(),update:taskUpdate.optional(),test:test.optional(),status:status.optional(),offset,limit,
 }).strict();
 export const memorySchema=z.object({
-  action:z.enum(['search','list','get','save','invalidate','delete']),scope:z.enum(['project','global']).optional(),
+  action:z.enum(['search','list','get','save','invalidate','delete']),repository:line.optional(),scope:z.enum(['project','global']).optional(),
   key:identifier.optional(),expectedRevision:revision.optional(),query:line.optional(),text:z.string().min(1).max(24000).optional(),
   evidence:z.string().min(1).max(24000).optional(),outcome:outcome.optional(),status:z.enum(['active','invalidated','deleted']).optional(),
   files:strings.optional(),symbols:strings.optional(),tags:strings.optional(),evidenceId:identifier.optional(),offset,limit,
 }).strict();
 export const reviewSchema=z.object({ref:z.string().min(1).max(250).optional(),maxFiles:z.number().int().min(1).max(100).optional(),
-  maxCallers:z.number().int().min(0).max(20).optional(),maxTests:z.number().int().min(0).max(20).optional(),taskId:identifier.optional()}).strict();
+  maxCallers:z.number().int().min(0).max(20).optional(),maxTests:z.number().int().min(0).max(20).optional(),taskId:identifier.optional(),repository:line.optional()}).strict();
 const allows={
   task:{
-    start:'taskId ticket branch goal newTask update',get:'taskId',list:'goal status offset limit',
+    overview:'status offset limit',start:'taskId ticket branch goal newTask update',get:'taskId',list:'goal status offset limit',
     save:'taskId expectedRevision update',close:'taskId expectedRevision update',archive:'taskId expectedRevision',
     reset:'taskId expectedRevision',record_test:'taskId test',evidence:'taskId offset limit',activity:'taskId offset limit',
   },
@@ -46,7 +46,7 @@ const allows={
   }
 };
 export const validateAction=(type,args)=>{
-  const allowed=new Set(['action',...allows[type][args.action].split(' ')]);
+  const allowed=new Set(['action','repository',...allows[type][args.action].split(' ')]);
   const unused=Object.keys(args).filter(key=>args[key]!==undefined&&!allowed.has(key));
   if(unused.length) throw new Error('Unsupported parameters for '+args.action+': '+unused.join(', '));
   if(type==='task'&&args.action==='start'&&args.update&&!args.newTask) throw new Error('Use save with expectedRevision to update a resumed task, or newTask:true to initialize a new task.');

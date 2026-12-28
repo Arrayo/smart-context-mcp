@@ -35,9 +35,8 @@ if(!worker) {
       if(i>=0) input.hook_event_name=process.argv[i+1];
     }
     process.env.DEVCTX_HOOK='1';
-    const {repository}=await import('../src/core/repository.js');
-    const {handleHook}=await import('../src/core/hooks.js');
-    const context=handleHook(repository(input.cwd||undefined),input);
+    const {dispatchHook}=await import('../src/core/dispatch.js');
+    const context=dispatchHook(input);
     if(context) process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:input.hook_event_name,additionalContext:context}})+'\n');
   } catch(error) {
     if(process.env.DEVCTX_DEBUG==='1')process.stderr.write('DevCtx non-blocking hook: '+error.message+'\n');

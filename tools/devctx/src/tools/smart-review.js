@@ -78,8 +78,7 @@ export const smartReview = async ({
   maxCallers = DEFAULT_MAX_CALLERS,
   maxTests = DEFAULT_MAX_TESTS,
   includeBlame = false,
-} = {}) => {
-  const root = projectRoot;
+} = {}, root = projectRoot) => {
   const changed = await getChangedFiles(ref, root);
   if (changed.error) return { success: false, ref, error: changed.error };
   if (!changed.files.length && !changed.deleted.length) return {

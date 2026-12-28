@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { openStore, json, parse, now } from './database.js';
-import { clean, words, normalizedKey, inferredTicket, inferredTickets, safeRequest, redactValue, reportRedaction, requireSafeIdentity } from './text.js';
+import { clean, words, normalizedKey, inferredTicket, inferredTickets, branchTicket, branchTickets, safeRequest, redactValue, reportRedaction, requireSafeIdentity } from './text.js';
 import { safeRelative, git } from './repository.js';
 import { applyMemoryOperation, contextWarnings } from './memory.js';
 import { listEvidence, recordEvidence } from './verification.js';
@@ -12,7 +12,7 @@ const view = row => ({...stateOf(row),...brief(row),createdAt:row.created});
 const rows = db => db.prepare('SELECT * FROM tasks ORDER BY updated DESC,id').all();
 const check = (row,revision) => {if(!row) throw new Error('Task not found. Use start or list.'); if(revision!==row.revision) throw new Error('Task revision conflict: expectedRevision='+row.revision+' for '+row.id+'. Read the task first.');};
 export { inferredTicket, inferredTickets } from './text.js';
-const ticketFor=(repo,args)=>args.ticket?.toUpperCase()||inferredTicket(args.branch)||inferredTicket(args.goal)||inferredTicket(args.branch||repo.branch);
+const ticketFor=(repo,args)=>args.ticket?.toUpperCase()||branchTicket(args.branch)||inferredTicket(args.goal)||branchTicket(args.branch||repo.branch);
 export const capture = repo => {
   if(!repo.commonDir) return {branch:null,commit:null,changedFiles:[],gitAvailable:false};
   try {
@@ -84,7 +84,7 @@ const taskResponse=(db,repo,row,full=false,resuming=false)=>{
     const preview=value=>typeof value==='string'&&value.length>500?value.slice(0,500)+'…':value;
     const clipped=['nextStep','waitingFor'].filter(field=>typeof task[field]==='string'&&task[field].length>500);
     return {success:true,task:{...brief(row),nextStep:preview(task.nextStep),waitingFor:preview(task.waitingFor),questionCount:task.questions?.length||0,blockerCount:task.blockers?.length||0},
-      branch:repo.branch,commit:repo.head,recentEvidence:evidence.evidence.map(e=>({id:e.id,command:preview(e.command),status:e.status,verification:e.verification,freshness:e.freshness})),
+      branch:repo.branch,commit:repo.head,recentEvidence:evidence.evidence.map(e=>({id:e.id,command:preview(e.command),status:e.status,verification:e.verification,freshness:e.freshness,counts:e.counts,exitCode:e.exitCode})),
       evidenceTotal:evidence.total,detailAvailable:true,...(resuming?{resumeContext:resumeContext(db,repo,task)}:{}),...(clipped.length?{previewFields:clipped}:{}),
       ...(evidence.evidence.some(e=>e.command?.length>500)?{evidenceCommandPreview:true}:{})};
   }
@@ -101,8 +101,8 @@ export const applyTaskOperation=(db,repo,args,snapshot)=>{
     return {success:true,tasks:selected.slice(offset,offset+limit).map(brief),total:selected.length,nextOffset:offset+limit<selected.length?offset+limit:null};
   }
   if(action==='start') {
-    if(!args.taskId&&!args.ticket&&(inferredTickets(args.goal).length>1||inferredTickets(args.branch||(!inferredTicket(args.goal)?repo.branch:null)).length>1||
-      (inferredTicket(args.branch)&&inferredTicket(args.goal)&&inferredTicket(args.branch)!==inferredTicket(args.goal))))
+    if(!args.taskId&&!args.ticket&&(inferredTickets(args.goal).length>1||branchTickets(args.branch||(!inferredTicket(args.goal)?repo.branch:null)).length>1||
+      (branchTicket(args.branch)&&inferredTicket(args.goal)&&branchTicket(args.branch)!==inferredTicket(args.goal))))
       throw new Error('Multiple ticket keys found. Specify ticket or taskId explicitly.');
     const matches=exactTask(db,repo,args);
     if(matches.length>1) return {success:false,error:'Multiple tasks match. Choose taskId explicitly.',candidates:matches.map(brief)};

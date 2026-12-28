@@ -17,6 +17,10 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { fileURLToPath } from 'node:url';
 
 const packageRoot=fileURLToPath(new URL('../',import.meta.url));
+const version=JSON.parse(fs.readFileSync(path.join(packageRoot,'package.json'),'utf8')).version;
+const catalog=fs.mkdtempSync(path.join(os.tmpdir(),'devctx-core-test-catalog-'));
+process.env.DEVCTX_CATALOG_DIR=catalog;
+test.after(()=>fs.rmSync(catalog,{recursive:true,force:true}));
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,stdio:'pipe',encoding:'utf8'}).trim();
 const fixture=t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'devctx-28-'));
@@ -278,6 +282,7 @@ test('hook CLI never blocks on malformed input and init preserves foreign hooks'
   assert.doesNotMatch(fs.readFileSync(path.join(f.root,'CLAUDE.md'),'utf8'),/smart_turn/);
   execFileSync(process.execPath,[script,'--target',f.root,'--clients','claude','--check']);
   assert.equal(execFileSync(process.execPath,[hook],{input:'bad',encoding:'utf8'}),'');
+  git(f.root,'checkout','-b','FRONT-5');
   const context=JSON.parse(execFileSync(process.execPath,[hook],{input:JSON.stringify({cwd:f.root,session_id:'x',hook_event_name:'UserPromptSubmit',prompt:'FRONT-5'}),encoding:'utf8'}));
   assert.match(context.hookSpecificOutput.additionalContext,/FRONT-5/);assert.equal(context.decision,undefined);
 });
@@ -364,7 +369,7 @@ test('optional navigation reports missing ripgrep without making it a core insta
   assert.equal(nav.status,1);
   assert.match(nav.stderr,/Optional navigation requires ripgrep/);
   const core=spawnSync(process.execPath,[path.join(packageRoot,'scripts/devctx-server.js'),'--version'],{cwd:root,env,encoding:'utf8',timeout:10000});
-  assert.equal(core.status,0);assert.match(core.stdout,/2\.8\.1/);
+  assert.equal(core.status,0);assert.equal(core.stdout.trim(),version);
   assert.equal(JSON.parse(fs.readFileSync(path.join(packageRoot,'package.json'),'utf8')).dependencies['@vscode/ripgrep'],undefined);
 });
 
@@ -624,6 +629,7 @@ test('SIGKILL during an uncommitted checkpoint keeps the earlier durable task an
 });
 test('hook process has an external deadline even when a legacy SQLite reader is blocked', {timeout:15000},t=>{
   const f=fixture(t),dir=path.join(f.root,'.devctx');fs.mkdirSync(dir);
+  git(f.root,'checkout','-b','FRONT-500');
   const legacy=new DatabaseSync(path.join(dir,'state.sqlite'));
   legacy.exec('CREATE TABLE sessions(session_id); BEGIN EXCLUSIVE');
   try{

@@ -67,7 +67,7 @@ const installHooks=()=>{
     data.hooks[event]=groups.map(group=>({...group,hooks:Array.isArray(group.hooks)?group.hooks.filter(hook=>!managedHook(hook)):group.hooks}))
       .filter(group=>!Array.isArray(group.hooks)||group.hooks.length>0);
   }
-  for(const [event,matcher] of Object.entries({SessionStart:'startup|resume|clear|compact',UserPromptSubmit:'',PreToolUse:'Write|Edit|MultiEdit',PostToolUse:'Write|Edit|MultiEdit|Bash|mcp__.*__smart_task',PostToolUseFailure:'Bash',Stop:''})) {
+  for(const [event,matcher] of Object.entries({SessionStart:'startup|resume|clear|compact',UserPromptSubmit:'',PreToolUse:'Write|Edit|MultiEdit|Bash|apply_patch',PostToolUse:'Write|Edit|MultiEdit|Bash|apply_patch|mcp__.*__smart_task',PostToolUseFailure:'Bash',Stop:''})) {
     data.hooks[event]??=[];
     data.hooks[event].push({...(matcher?{matcher}:{}),hooks:[{type:'command',command:hookCommand,timeout:6}]});
   }

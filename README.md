@@ -1,4 +1,4 @@
-# Smart Context MCP 2.8.1 — DevCtx
+# Smart Context MCP 2.8.2 — DevCtx
 
 **Persistent technical memory and ticket continuity for coding agents.**
 
@@ -6,7 +6,15 @@ DevCtx helps an agent resume work without having to reconstruct every previous d
 
 Version 2.8.0 deliberately focuses on a three-tool core. It replaces the broader 2.7 API with task continuity, durable knowledge and change review. No claimed token-savings percentage, forced task calls or background code indexing.
 
-### What changes in 2.8.1
+### What changes in 2.8.2
+
+- Follow the actual edited file or unambiguous shell working directory, including linked worktrees and sibling repositories. New ticket mentions defer creation until there is concrete repository context.
+- Resume an exact known ticket across registered repositories, including after compaction. Ambiguous ticket matches require disambiguation; paths and temporary client identifiers do not create tickets. Set `DEVCTX_TICKET_PREFIXES=FRONT,CT` to restrict implicit inference to your own project prefixes and enable automatic creation on shared branches. Without configured prefixes, a new unknown ticket needs an actual matching branch or explicit task start; an uncertain prompt stays silent.
+- Ask “Where was I?” or use `smart_task(action="overview")` for open tickets, blockers, waiting-for, next step, local branch/commit/upstream facts and last test evidence. The optional `repository` absolute path selects an actual repository or worktree; it does not add another MCP tool.
+- Observe supported test commands (including direct Vitest and package-manager execution), commits, changed files, push and change-request command outcomes. A hook result without a runner exit code is not proven verification.
+- Optional read-only remote status via existing authenticated `gh` (GitHub.com) or `glab` (GitLab.com and explicitly allowed GitLab hosts), enabled with `DEVCTX_REMOTE_STATUS=true`. No login, fetch, push, merge or automatic ticket completion is performed by DevCtx. Matching merged PR/MR is flagged for closure; remote checks/pipelines must match the exact commit.
+
+### Earlier 2.8.1 improvements
 
 - Safe additive task checkpoints and explicit replacement counts; completing a ticket requires clearing its next step and unresolved items.
 - Best-effort credential redaction before new task, memory and evidence writes; suspicious identifiers/anchors are rejected. Historical values are masked on read, but previously stored databases and backups are not automatically purged.
@@ -17,10 +25,10 @@ Version 2.8.0 deliberately focuses on a three-tool core. It replaces the broader
 
 ## Quick start
 
-Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.1**.
+Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.2**.
 
 ```bash
-npm install -g smart-context-mcp@2.8.1
+npm install -g smart-context-mcp@2.8.2
 smart-context-server --version
 # Run from the project directory:
 smart-context-init --target . --clients all
@@ -32,7 +40,7 @@ For another stdio MCP client, configure `smart-context-server` as its command an
 
 | Tool | Purpose |
 | --- | --- |
-| `smart_task` | Resume by ticket or branch, save progress, close or archive work, and record or inspect tests/activity |
+| `smart_task` | Resume by ticket or branch, overview of open work, save progress, close or archive work, and record or inspect tests/activity |
 | `smart_memory` | Search, list, get, save, update, invalidate and explicitly delete durable knowledge |
 | `smart_review` | Review a Git diff, changed symbols, potential callers/tests, heuristic findings and historical test evidence |
 
@@ -45,6 +53,8 @@ Use ordinary language with your coding agent:
 - “Review my changes and show what has actually been tested.” — Review the diff and distinguish historical test evidence from current verification.
 - “Save where we stopped and what remains.” — Checkpoint the task without discarding unresolved items.
 
+- “Where was I?” — List active work across repositories DevCtx has seen, not only the session folder.
+
 The same ticket can be resumed from another linked Git worktree or in another language, because identity is based on the ticket, exact task ID or branch, not the similarity of the prompt. A shared/default branch such as `main` requires a ticket or explicit task ID. A new task on a shared branch must have its own identity.
 
 For agents and MCP client developers:
@@ -54,6 +64,8 @@ For agents and MCP client developers:
 3. Save durable knowledge separately with `smart_memory(action="save", key, text, evidence, outcome, files, symbols, tags)`. Use a stable key and `expectedRevision` when revising existing content. Use `outcome="failed"` for failed approaches, attach `evidenceId` when appropriate, and tag known traps with `pitfall`.
 4. Record externally run tests via `smart_task(action="record_test", taskId, test={command,exitCode,output,counts})` if a hook did not capture them. Provide output and/or counts; they must agree if both are supplied. External declarations are not independent verification by DevCtx.
 5. On session close, checkpoint open items with `action="close"`; set `update.status="completed"` only when the ticket is actually resolved: clear questions, blockers, waitingFor and nextStep. `reset` and `archive` preserve the task, memory and evidence.
+
+The personal repository catalog under `~/.devctx/catalog-2.8/` stores registered worktree paths and per-client session bindings, not a second copy of knowledge. The catalog is populated when the 2.8.2 server or hooks encounter a Git repository; open previously used repositories once to register them. It does not scan your disk. Unavailable repositories are reported by overview; explicit repository selection resolves ambiguous ticket IDs. A deleted worktree does not delete its repository's database.
 
 There is no implicit global active session. Task checkpoint writes require the exact task ID and optimistic revision. Inspecting another task with `get` does not switch the automatic hook binding. List, activity and evidence views expose pagination.
 
@@ -71,7 +83,7 @@ There is no implicit global active session. Task checkpoint writes require the e
 
 | Client | Configuration and guidance | Native-event hooks installed by DevCtx |
 | --- | --- | --- |
-| Claude Code | Yes | Task resume, edit warnings, file/commit observation and recognized test results |
+| Claude Code | Yes | Task resume/compaction, multi-repo edit warnings, Git activity and recognized test results |
 | Codex | Yes | No |
 | Cursor | Yes | No |
 | Qwen | Yes | No |
@@ -79,9 +91,13 @@ There is no implicit global active session. Task checkpoint writes require the e
 
 `smart-context-init --target . --clients claude` installs non-blocking Claude Code hooks. A relevant failed approach or trap can be returned before editing a file; otherwise the hook stays quiet. Known failures and explicit traps take precedence over ordinary notes. Hooks do not force an MCP call or modify tool permissions. An external watchdog bounds the worker even when synchronous SQLite or Git operations stall; timed-out hooks fail open.
 
-Ambiguous multi-ticket prompts pause automatic attribution until a ticket is selected. Changing branches pauses attribution to the previous task. Managed configurations prefer the actual launch worktree only if Git proves it belongs to the configured repository; otherwise they keep the configured root.
+Ambiguous multi-ticket prompts pause automatic attribution until a ticket is selected. Changing branches pauses attribution to the previous task; an observed checkout of a recognized ticket branch can select the new one. File paths in tool inputs, not paths in prose, determine which repository receives activity. Literal `cd DIR && command` and `git -C DIR ...` are supported; uncertain compound commands are skipped. The hooks also recognize simple literal shell file edits. A hook cannot guarantee capture of arbitrary shell programs, hidden editor actions, or external CI/test runs. Managed configurations prefer the actual launch worktree only if Git proves it belongs to the configured repository; otherwise they keep the configured root.
 
 **Limits:** MCP alone cannot intercept every action in every coding client. Hooks see only the events delivered by the client and may miss arbitrary shell edits, unusual test commands, external executions or events lost when a hook times out. Test commands without an explicit runner exit code are marked incomplete, not proven passed. For a simple pipeline such as `npx vitest run | tail -20`, the shell exit code is not treated as the runner exit code. Agents still need to record decisions and failed approaches explicitly; DevCtx does not mine private chat transcripts. Manual checkpoints and declared test registration are available on every supported client.
+
+### Remote verification (optional)
+
+Set `DEVCTX_REMOTE_STATUS=true` in the MCP server environment after authenticating the appropriate native CLI yourself. GitHub.com and GitLab.com are supported; GitLab self-managed host names require explicit opt-in via `DEVCTX_GITLAB_HOSTS=gitlab.example.com`. This queries the repository's configured `origin` on task start/get/overview only, with bounded timeouts. Nothing is pushed or modified remotely. The last checked PR/MR/pipeline state is kept in task activity as historical evidence, clearly marked not current if a later query fails. Local upstream tracking refs can be stale and are labeled as local. A merged matching PR/MR is a **closure candidate**, not proof that the entire ticket is done. Fork-based, ambiguous, unsupported and unauthorized remote matches are not treated as verified. Tests without an actual runner exit code show reported counts where available, not an independently proven passing run.
 
 ## Security and review limitations
 
@@ -91,7 +107,11 @@ Review is a static, bounded aid, not a compiler or comprehensive security/logic 
 
 ## Verified results
 
-### 2.8.1 targeted reliability and review benchmark
+### 2.8.2 multi-repository acceptance
+
+Run `node --test --test-concurrency=1 tests/core-282.test.js` from the package directory. The isolated suite exercises exact ticket routing across repositories and worktrees, a real stdio client and hook executable, branch changes, pre-edit warnings, Vitest observations, actual Git commits/pushes to a local bare remote, task overview, ambiguous identity and fake GitHub/GitLab provider responses. It also simulates a five-ticket workday across three temporary repositories with actual Node test runs and cold resumption without Markdown notes. No production repository or authenticated remote provider is used in this test. Production value still needs a real working-day comparison.
+
+### Historical 2.8.1 targeted reliability and review benchmark
 
 The 500-session lifecycle test passed locally across 100 tickets, five linked worktrees and 25 independent MCP server processes: 400 resumptions, 100 native test executions recorded as declared evidence, 100 historical revision checks, 11 stale-knowledge checks, 200 avoid-guidance checks and successful SQLite integrity checks.
 

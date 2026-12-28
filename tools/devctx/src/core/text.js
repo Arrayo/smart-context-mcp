@@ -114,12 +114,19 @@ export const normalizedKey = text => normal(text).replace(/[^\p{L}\p{N}:./_-]+/g
 // These common technical labels are not implicit ticket keys. An explicit
 // ticket parameter always overrides inference.
 const technicalLabel=/^(?:UTF-(?:8|16|32)|SHA-(?:1|224|256|384|512)|HTTP-[123]|AES-(?:128|192|256)|TLS-[123]|ISO-8601)$/;
-export const inferredTickets = text => [...new Set((String(text||'').match(/\b[A-Z][A-Z0-9]{1,14}-\d+\b/gi)||[])
-  .map(ticket=>ticket.toUpperCase()).filter(ticket=>!technicalLabel.test(ticket)))];
-export const inferredTicket = text => {
-  const tickets=inferredTickets(text);
-  return tickets.length===1?tickets[0]:null;
+const ticketPattern=/\b[A-Z][A-Z0-9]{1,14}-\d+\b/g;
+const allowedTicket=ticket=>{
+  const prefix=ticket.split('-')[0];
+  const prefixes=(process.env.DEVCTX_TICKET_PREFIXES||'').toUpperCase().split(/[ ,;]+/).filter(Boolean);
+  return !technicalLabel.test(ticket)&&!['CLAUDE','CODEX','CURSOR','QWEN','TMP','TEMP'].includes(prefix)&&(!prefixes.length||prefixes.includes(prefix));
 };
+// Natural language only: don't infer Jira tickets from paths, URLs or filenames.
+export const inferredTickets = text => [...new Set(String(text||'').split(/\s+/)
+  .filter(token=>!/[\\/]/.test(token)&&!/[A-Za-z0-9-]+\.([a-z0-9]+)(?:$|[),;])/i.test(token))
+  .flatMap(token=>token.match(ticketPattern)||[]).filter(allowedTicket))];
+export const branchTickets = branch => [...new Set((String(branch||'').toUpperCase().match(ticketPattern)||[]).filter(allowedTicket))];
+export const inferredTicket = text => {const tickets=inferredTickets(text);return tickets.length===1?tickets[0]:null;};
+export const branchTicket = text => {const tickets=branchTickets(text);return tickets.length===1?tickets[0]:null;};
 
 // Guard the persistence boundary as well as MCP output. Identifiers and
 // anchors cannot be silently rewritten: that would redirect unrelated tasks.
