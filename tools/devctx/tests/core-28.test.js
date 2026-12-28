@@ -21,6 +21,10 @@ const version=JSON.parse(fs.readFileSync(path.join(packageRoot,'package.json'),'
 const catalog=fs.mkdtempSync(path.join(os.tmpdir(),'devctx-core-test-catalog-'));
 process.env.DEVCTX_CATALOG_DIR=catalog;
 test.after(()=>fs.rmSync(catalog,{recursive:true,force:true}));
+const clientEnv=fixture=>{
+  const home=path.join(fixture.dir,'client-home');fs.mkdirSync(home,{recursive:true});
+  return {...process.env,HOME:home,USERPROFILE:home,XDG_CONFIG_HOME:path.join(home,'.config')};
+};
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,stdio:'pipe',encoding:'utf8'}).trim();
 const fixture=t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'devctx-28-'));
@@ -274,16 +278,17 @@ test('hook CLI never blocks on malformed input and init preserves foreign hooks'
   const script=path.join(packageRoot,'scripts','init-clients.js'),hook=path.join(packageRoot,'scripts','claude-hook.js');
   fs.mkdirSync(path.join(f.root,'.claude'));fs.writeFileSync(path.join(f.root,'.claude','settings.json'),JSON.stringify({hooks:{Stop:[{hooks:[{type:'command',command:'my-own-hook'}]}]}}));
   fs.writeFileSync(path.join(f.root,'CLAUDE.md'),'My instructions\n<!-- devctx:start -->\nold smart_turn\n<!-- devctx:end -->\nother');
-  execFileSync(process.execPath,[script,'--target',f.root,'--clients','claude']);
+  const env=clientEnv(f);
+  execFileSync(process.execPath,[script,'--target',f.root,'--clients','claude'],{env});
   const settings=JSON.parse(fs.readFileSync(path.join(f.root,'.claude','settings.json'),'utf8'));
   assert.ok(settings.hooks.Stop.some(g=>g.hooks.some(h=>h.command==='my-own-hook')));
   assert.ok(settings.hooks.PreToolUse.some(g=>g.hooks.some(h=>h.command.includes('claude-hook.js'))));
   assert.match(fs.readFileSync(path.join(f.root,'CLAUDE.md'),'utf8'),/My instructions[\s\S]*smart_task[\s\S]*other/);
   assert.doesNotMatch(fs.readFileSync(path.join(f.root,'CLAUDE.md'),'utf8'),/smart_turn/);
-  execFileSync(process.execPath,[script,'--target',f.root,'--clients','claude','--check']);
-  assert.equal(execFileSync(process.execPath,[hook],{input:'bad',encoding:'utf8'}),'');
+  execFileSync(process.execPath,[script,'--target',f.root,'--clients','claude','--check'],{env});
+  assert.equal(execFileSync(process.execPath,[hook],{input:'bad',encoding:'utf8',env}),'');
   git(f.root,'checkout','-b','FRONT-5');
-  const context=JSON.parse(execFileSync(process.execPath,[hook],{input:JSON.stringify({cwd:f.root,session_id:'x',hook_event_name:'UserPromptSubmit',prompt:'FRONT-5'}),encoding:'utf8'}));
+  const context=JSON.parse(execFileSync(process.execPath,[hook],{input:JSON.stringify({cwd:f.root,session_id:'x',hook_event_name:'UserPromptSubmit',prompt:'FRONT-5'}),encoding:'utf8',env}));
   assert.match(context.hookSpecificOutput.additionalContext,/FRONT-5/);assert.equal(context.decision,undefined);
 });
 test('independent stdio server processes cannot overwrite concurrent changes',async t=>{
@@ -653,7 +658,7 @@ test('similar but unrelated per-file knowledge does not create contradictions',t
 test('managed client config selects its actual linked worktree but never an unrelated repository',t=>{
   const f=fixture(t),other=worktree(f,'feature-FRONT-777'),unrelated=fixture(t);
   const script=path.join(packageRoot,'scripts','init-clients.js');
-  execFileSync(process.execPath,[script,'--target',f.root,'--clients','all']);
+  execFileSync(process.execPath,[script,'--target',f.root,'--clients','all'],{env:clientEnv(f)});
   const config=JSON.parse(fs.readFileSync(path.join(f.root,'.mcp.json'),'utf8'));
   assert.equal(config.mcpServers.devctx.env.DEVCTX_PREFER_CWD_WORKTREE,'true');
   assert.match(fs.readFileSync(path.join(f.root,'.codex/config.toml'),'utf8'),/--prefer-cwd-worktree/);
@@ -902,12 +907,15 @@ test('2.8.1: init detects obsolete custom blocking hooks without rewriting them'
   fs.mkdirSync(hooks,{recursive:true});
   const gate=path.join(hooks,'devctx_gate.py'),original='if action != "smart_turn":\n    exit(2)\n';
   fs.writeFileSync(gate,original);
+  const globalInstructions=path.join(home,'.claude','CLAUDE.md');
+  fs.writeFileSync(globalInstructions,'Always call smart_turn.');
   const skill=path.join(home,'.claude','skills','devctx','SKILL.md');fs.mkdirSync(path.dirname(skill),{recursive:true});fs.writeFileSync(skill,'Use smart_resume to continue.');
   const run=options=>spawnSync(process.execPath,[path.join(packageRoot,'scripts','init-clients.js'),'--target',f.root,'--clients','claude',...options],{env:{...process.env,HOME:home,USERPROFILE:home},encoding:'utf8'});
   const install=run([]);assert.equal(install.status,0);assert.match(install.stderr,/Legacy DevCtx references.*devctx_gate/);assert.match(install.stderr,/SKILL\.md/);assert.equal(fs.readFileSync(skill,'utf8'),'Use smart_resume to continue.');
   assert.equal(fs.readFileSync(gate,'utf8'),original);
+  assert.match(install.stderr,/CLAUDE\.md/);assert.equal(fs.readFileSync(globalInstructions,'utf8'),'Always call smart_turn.');
   const check=run(['--check']);assert.equal(check.status,1);assert.match(check.stderr,/Remove hard gates/);
-  fs.writeFileSync(gate,'# nonblocking custom hook\n');fs.writeFileSync(skill,'Use smart_task.');
+  fs.writeFileSync(gate,'# nonblocking custom hook\n');fs.writeFileSync(skill,'Use smart_task.');fs.writeFileSync(globalInstructions,'Use smart_task.');
   assert.equal(run(['--check']).status,0);
 });
 

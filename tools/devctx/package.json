@@ -52,8 +52,8 @@
   "scripts": {
     "start": "node ./scripts/devctx-server.js",
     "pretest": "node ./tests/check-prerequisites.mjs",
-    "test": "node --test --test-concurrency=1 ./tests/*.test.js",
-    "test:core": "node --test --test-concurrency=1 ./tests/core-28*.test.js",
+    "test": "node ./tests/run-isolated.mjs",
+    "test:core": "node ./tests/run-isolated.mjs --core",
     "eval:navigation": "node ./evals/harness.js --tool=both --strict",
     "prepublishOnly": "npm test",
     "eval:reliability": "node ./evals/core-lifecycle.js",
