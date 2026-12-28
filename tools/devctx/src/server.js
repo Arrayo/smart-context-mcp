@@ -14,7 +14,7 @@ import { taskRemoteFacts } from './core/remote.js';
 const require=createRequire(import.meta.url);
 export const {version}=require('../package.json');
 export const instructions=`DevCtx is durable technical memory, not a coding tool. Use native search, edit and test tools.
-For substantial work, use the injected ticket context, or smart_task start with a ticket or goal; smart_task overview returns open work across known repositories. If editing a different repository/worktree, pass its absolute path as repository when starting, saving memory, or reviewing. Never guess a ticket from a directory. Retain taskId and revision. Save meaningful progress and the actual next step, use update.append for additive lists; replacement reports removed items. Close resolved questions with questions:[], clear nextStep before completing, close when done. Do not call for trivial questions.
+For substantial work, use the injected ticket context, or smart_task start with a ticket or goal; smart_task overview returns open work across known repositories. If editing a different repository/worktree, pass its absolute path as repository when starting, saving memory, recording external tests, or reviewing. Never guess a ticket from a directory. Retain taskId and revision. Save meaningful progress and the actual next step, use update.append for additive lists; replacement reports removed items. Close resolved questions with questions:[], clear nextStep before completing, close when done. Do not call for trivial questions.
 Use smart_memory search with relevant words, files or symbols. At checkpoint, update.lessons can atomically save explicit reusable knowledge with the task. Save durable decisions, working solutions and failed attempts with evidence and a stable key; use expectedRevision to improve or invalidate. Never save routine task status as knowledge. Failed or invalidated entries mean avoid; possible contradictions and changed files require review. Global scope is opt-in.
 Claude hooks observe supported native tests and Git activity; when evidence was not captured, use smart_task record_test with command, exit code, output and/or counts (must agree) and commit when known. External reports are declared, not independently verified. smart_review summarizes Git changes and can attach historical evidence. No automatic claims of test coverage.`;
 export const asTextResult = result => ({
@@ -73,9 +73,9 @@ export const createDevctxServer=()=>{
     });
     const result=await smartReview(reviewArgs,repo.root);
     const latest=evidence.evidence[0];
-    const current=latest?.status==='passed'&&latest.freshness==='same_snapshot';
+    const current=latest?.status==='passed'&&latest.freshness==='same_snapshot'&&latest.verification==='client_reported_execution'&&latest.exitCode===0;
     const hints=[...(result.hints||[])];
-    if(!current)hints.push(latest?'Latest test evidence is '+latest.status+' / '+latest.freshness+'; current verification is not established.':'No test evidence recorded; current verification is not established.');
+    if(!current)hints.push(latest?'Latest test evidence is '+latest.status+' / '+latest.freshness+' / '+latest.verification+'; current verification is not established.':'No test evidence recorded; current verification is not established.');
     return {...result,repository:repo.root,hints,verification:evidence,verificationNote:'Historical and declared evidence is not proof of full coverage.'};
   }));
   return server;

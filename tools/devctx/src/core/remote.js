@@ -23,7 +23,8 @@ const checks=items=>{
   if(!Array.isArray(items)||!items.length)return 'unknown';
   const values=items.map(x=>String(x.conclusion||x.state||x.status||'').toUpperCase());
   if(values.some(s=>['FAILURE','FAILED','ERROR','CANCELLED','TIMED_OUT','ACTION_REQUIRED'].includes(s)))return 'failed_or_cancelled';
-  if(values.every(s=>['SUCCESS','NEUTRAL','SKIPPED'].includes(s)))return 'passed';
+  if(values.every(s=>s==='SUCCESS'))return 'passed';
+  if(values.every(s=>['SUCCESS','NEUTRAL','SKIPPED'].includes(s)))return values.includes('SUCCESS')?'passed_with_skips':'skipped_or_neutral';
   return 'pending_or_unknown';
 };
 export const remoteFacts=async(repo,facts,run=cli)=>{
@@ -33,13 +34,15 @@ export const remoteFacts=async(repo,facts,run=cli)=>{
   if(!origin)return {state:'unsupported_remote'};
   const {host,project}=origin,branch=facts.branch;
   try{
-    let rows;
+    let rows,limited=false;
     if(host==='github.com'){
       const data=await run(repo,'gh',['pr','list','--repo',host+'/'+project,'--state','all','--head',branch,'--limit','50','--json','number,state,url,headRefName,headRefOid,isCrossRepository,statusCheckRollup']);
+      limited=data.length>=50;
       rows=data.filter(x=>x.headRefName===branch&&x.isCrossRepository===false).map(x=>({number:x.number,state:x.state.toLowerCase(),url:x.url,head:x.headRefOid,pipeline:checks(x.statusCheckRollup)}));
     }else{
       const base='projects/'+encodeURIComponent(project)+'/merge_requests';
       const data=await run(repo,'glab',['api','--hostname',host,base+'?scope=all&source_branch='+encodeURIComponent(branch)+'&per_page=50']);
+      limited=data.length>=50;
       rows=data.filter(x=>x.source_branch===branch&&x.source_project_id===x.target_project_id).map(x=>({number:x.iid,state:x.state==='opened'?'open':x.state,url:x.web_url,head:x.sha,pipeline:'unknown'}));
       if(rows.length===1&&rows[0].head===facts.commit&&Number.isInteger(rows[0].number)){
         try {
@@ -49,6 +52,7 @@ export const remoteFacts=async(repo,facts,run=cli)=>{
         }catch{ /* MR was checked, pipeline remains unknown */ }
       }
     }
+    if(limited)return {state:'incomplete',reason:'Provider result reached the 50-item limit; no unique change is asserted.',checkedAt:new Date().toISOString()};
     const exact=rows.filter(x=>x.head===facts.commit);
     const relevant=exact.length?exact:rows.filter(x=>x.state==='open');
     if(relevant.length!==1)return {state:relevant.length?'ambiguous':'no_matching_change',checkedAt:new Date().toISOString()};

@@ -92,6 +92,10 @@ test('remote status only when opted in, same commit required, never auto-complet
   const facts=localFacts(a);delete process.env.DEVCTX_REMOTE_STATUS;assert.equal((await remoteFacts(a,facts,fake)).state,'disabled');assert.equal(calls,0);
   process.env.DEVCTX_REMOTE_STATUS='true';const merged=await remoteFacts(a,facts,fake);assert.equal(merged.closure,'merged_needs_closure');assert.equal(merged.change.pipeline,'passed');
   assert.equal((await remoteFacts(a,{...facts,commit:'a'.repeat(40)},fake)).state,'no_matching_change');
+  const skipped=async()=>[{...(await fake())[0],statusCheckRollup:[{conclusion:'SKIPPED'},{conclusion:'NEUTRAL'}]}];
+  assert.equal((await remoteFacts(a,facts,skipped)).change.pipeline,'skipped_or_neutral');
+  const limited=async()=>Array.from({length:50},(_,i)=>({number:i+1,state:'MERGED',headRefName:a.branch,headRefOid:a.head,isCrossRepository:false}));
+  assert.equal((await remoteFacts(a,facts,limited)).state,'incomplete');
   assert.equal((await remoteFacts(a,facts,async()=>{throw new Error('not authorized')})).state,'unavailable');
   const saved=start(a,'FRONT-15','Await approval');
   await taskRemoteFacts(a,facts,saved.taskId,fake);
