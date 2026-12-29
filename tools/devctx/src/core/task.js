@@ -3,7 +3,7 @@ import { openStore, json, parse, now } from './database.js';
 import { clean, words, normalizedKey, inferredTicket, inferredTickets, branchTicket, branchTickets, safeRequest, redactValue, reportRedaction, requireSafeIdentity } from './text.js';
 import { safeRelative, git } from './repository.js';
 import { applyMemoryOperation, contextWarnings } from './memory.js';
-import { canonicalTaskId, attachMember, memberView, localMember, projectState, updateMember, mayAttach, historicalSources } from './memberships.js';
+import { canonicalTaskId, attachMember, memberView, localMember, projectState, updateMember, mayAttach, historicalSources, repositoryMembers } from './memberships.js';
 import { identity } from './shared-scope.js';
 import { listEvidence, recordEvidence } from './verification.js';
 
@@ -74,7 +74,13 @@ const resumeContext=(db,repo,task)=>{
     context[field]={items,total:values.length};
     if(values.length>items.length||values.slice(-2).some(text=>text.length>220))previewed.push(field);
   }
-  const warnings=contextWarnings(db,repo,task.files||[],task.symbols||[]);
+  // A ticket in a different branch of this repository may still need the
+  // same known traps. Use its recorded local anchors for recall only; never
+  // copy another branch's file list into the current checkpoint.
+  const related=db.shared?repositoryMembers(db,repo,task.taskId):[];
+  const files=[...new Set([...(task.files||[]),...related.flatMap(m=>m.context.files||[])])];
+  const symbols=[...new Set([...(task.symbols||[]),...related.flatMap(m=>m.context.symbols||[])])];
+  const warnings=contextWarnings(db,repo,files,symbols);
   if(warnings.length)context.memoryWarnings=warnings.map(entry=>({
     key:entry.key,recommendation:entry.recommendation,freshness:entry.freshness,
     text:entry.text.length>220?entry.text.slice(0,220)+'…':entry.text,

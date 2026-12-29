@@ -72,15 +72,19 @@ test('namespace prevents identically named tickets from unrelated organizations 
 });
 test('worktree reuses task; source-specific evidence is never current for another checkout',t=>{
   const {dir,create}=setup(t),a=create('frontend');
-  const first=start(a),linked=path.join(dir,'linked');
+  const first=save(a,start(a),{files:['component.js']});
+  learn(a,'branch-trap','Avoid historical workaround',{outcome:'failed'});
+  const linked=path.join(dir,'linked');
   g(a.root,'worktree','add','-b','feature/FRONT-801-alt',linked);
   const b=repository(linked),second=start(b);
   assert.equal(first.task.taskId,second.task.taskId);
   assert.equal(second.repositories.length,2);
+  assert.ok(second.resumeContext.memoryWarnings.some(entry=>entry.key==='branch-trap'));
+  assert.deepEqual(get(b,first.task.taskId).task.files,[]);
   record(a,first.task.taskId,'first-branch');
   assert.equal(get(b,first.task.taskId).recentEvidence[0].freshness,'different_branch');
   const changed=save(b,second,{files:['component.js'],nextStep:'Check alternate branch'});
-  assert.equal(get(a,first.task.taskId).task.files.length,0);
+  assert.deepEqual(get(a,first.task.taskId).task.files,['component.js']);
   assert.equal(changed.repositories.find(m=>m.branch===b.branch).files[0],'component.js');
 });
 test('concurrent independent processes start a ticket in two repos exactly once',async t=>{

@@ -20,7 +20,8 @@ import { handleHook } from '../src/core/hooks.js';
 
 for(const key of Object.keys(process.env))if(key.startsWith('DEVCTX_'))delete process.env[key];
 const script=fileURLToPath(import.meta.url),server=fileURLToPath(new URL('../scripts/devctx-server.js',import.meta.url));
-const n=1000, windows=5, phases=10;
+const n=Number(process.env.YEAR_TICKETS||1000), windows=5, phases=10;
+if(!Number.isInteger(n)||n<100||n>1000||n%100!==0)throw new Error('YEAR_TICKETS must be a multiple of 100 between 100 and 1000.');
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
 const ticket=i=>'YEAR-'+(10000+i), id=i=>'year-task-'+i, symbol=i=>'discountRule'+i, file=i=>'rules/rule-'+i+'.js';
 const renamed=i=>i%100===2, removed=i=>i%100===3, changed=i=>i%20===1;
@@ -81,7 +82,7 @@ const runWorker=(cwd,phase,window)=>{
         if(phase===2){
           const known=result.entries.find(entry=>entry.key===key(i,'rule'));
           if(changed(i)||renamed(i)||removed(i)){assert.equal(known.freshness,'needs_review');m.staleChecks++;}
-          if(i%10===0){assert.equal(resumed.recentEvidence[0].freshness,'stale');m.staleChecks++;}
+          if(i%10===0){assert.equal(resumed.recentEvidence[0].freshness,'different_branch');m.staleChecks++;}
           if(i%10===0){assert.throws(()=>task({action:'save',taskId,expectedRevision:resumed.task.revision-1,update:{nextStep:'wrong'}}),/revision conflict/i);m.revisionConflicts++;}
         }
         if(phase===3){
@@ -144,7 +145,7 @@ const protocolCheck=async(cwd,phase,i,home)=>{
   const transport=new StdioClientTransport({command:process.execPath,args:[server],cwd,env:{...process.env,HOME:home,USERPROFILE:home,DEVCTX_PROJECT_ROOT:cwd,DEVCTX_GLOBAL_MEMORY:'false'},stderr:'pipe'});
   try{
     await client.connect(transport);transport.stderr?.resume();
-    const response=await client.callTool({name:'smart_task',arguments:{action:'start',ticket:ticket(i)}},undefined,{timeout:60000});
+    const response=await client.callTool({name:'smart_task',arguments:{action:'start',ticket:ticket(i),repository:cwd}},undefined,{timeout:60000});
     assert.equal(!!response.isError,false);
     const result=JSON.parse(response.content[0].text);
     assert.equal(result.task.taskId,id(i));assert.equal(result.task.nextStep,'step-'+phase+'-'+i);

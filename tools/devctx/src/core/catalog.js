@@ -77,7 +77,7 @@ export const taskRows=(repo,query={})=>{
     return openStore(repo,'project',db=>{
       const taskId=canonicalTaskId(db,repo,query.taskId);
       const filter=taskId?' AND id=?':query.ticket?' AND ticket=?':'';
-      const rows=db.prepare("SELECT * FROM tasks WHERE id IN (SELECT task_id FROM task_memberships WHERE repository_id=?) AND COALESCE(json_extract(state,'$.legacySuperseded'),0)=0"+filter+" ORDER BY updated DESC,id").all(identity(repo),...(taskId?[taskId]:query.ticket?[query.ticket]:[]));
+      const rows=db.prepare("SELECT * FROM tasks WHERE id IN (SELECT task_id FROM task_memberships WHERE repository_id=?) "+(taskId?"":" AND COALESCE(json_extract(state,'$.legacySuperseded'),0)=0")+filter+" ORDER BY updated DESC,id").all(identity(repo),...(taskId?[taskId]:query.ticket?[query.ticket]:[]));
       return rows.map(row=>{const state=projectState(db,repo,row,JSON.parse(row.state));return {...row,branch:state.branch,state:JSON.stringify(state)};});
     });
   }
@@ -181,7 +181,7 @@ export const findTasks=(base,query)=>{
       const db=scopedDatabase(raw,descriptor);
       const id=query.taskId?canonicalTaskId(db,base?.commonDir&&namespace(base)===name?base:descriptor,query.taskId):null;
       const filter=id?' AND id=?':query.ticket?' AND ticket=?':'';
-      const rows=db.prepare("SELECT * FROM tasks WHERE COALESCE(json_extract(state,'$.legacySuperseded'),0)=0"+filter+" ORDER BY updated DESC,id").all(...(id?[id]:query.ticket?[query.ticket]:[]));
+      const rows=db.prepare("SELECT * FROM tasks WHERE 1=1"+(id?"":" AND COALESCE(json_extract(state,'$.legacySuperseded'),0)=0")+filter+" ORDER BY updated DESC,id").all(...(id?[id]:query.ticket?[query.ticket]:[]));
       for(const row of rows){
         const members=memberView(db,row.id);
         if(members.length)result.push({repo:descriptor,row,members,namespace:name});
