@@ -23,6 +23,7 @@ export const mergeAssessment=(repo,state,facts,remote)=>{
   if(!['open','blocked'].includes(state.status))return {state:'not_open'};
   if(!facts?.commit||!facts.branch)return {state:'unknown',reason:'Task branch unavailable.'};
   const pending=[];
+  if(state.migrationConflicts?.length)pending.push('migration_conflicts');
   if(state.questions?.length||state.questionCount)pending.push('questions');
   if(state.blockers?.length||state.blockerCount)pending.push('blockers');
   if(state.waitingFor?.trim())pending.push('waitingFor');

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { git } from './repository.js';
 import { redactValue } from './text.js';
+import { identity, qualifiedActivity } from './shared-scope.js';
 import { openStore } from './database.js';
 const execute=promisify(execFile);
 const allowedHost=host=>['github.com','gitlab.com',...(process.env.DEVCTX_GITLAB_HOSTS||'').split(',').map(s=>s.trim().toLowerCase())].includes(host);
@@ -72,10 +73,10 @@ export const taskRemoteFacts=async(repo,facts,taskId,run=cli)=>{
       if(!db.prepare('SELECT 1 FROM tasks WHERE id=?').get(taskId))return result;
       if(['checked','no_matching_change','ambiguous'].includes(result.state)){
         const {checkedAt,...observation}=result;
-        db.prepare('INSERT OR REPLACE INTO activity VALUES (?,?,?,?)').run(taskId,'remote_state',JSON.stringify(redactValue({...observation,branch:facts.branch,commit:facts.commit})),checkedAt);
+        qualifiedActivity(db,{...repo,branch:facts.branch},taskId,'remote_state',JSON.stringify(redactValue({...observation,branch:facts.branch,commit:facts.commit})),checkedAt,true);
         return result;
       }
-      const previous=db.prepare("SELECT item,recorded FROM activity WHERE task_id=? AND kind='remote_state' ORDER BY recorded DESC,rowid DESC LIMIT 1").get(taskId);
+      const previous=db.shared?db.prepare("SELECT item,recorded FROM activity WHERE task_id=? AND kind='remote_state' AND repository_id=? AND branch=? ORDER BY recorded DESC,rowid DESC LIMIT 1").get(taskId,identity(repo),facts.branch||''):db.prepare("SELECT item,recorded FROM activity WHERE task_id=? AND kind='remote_state' ORDER BY recorded DESC,rowid DESC LIMIT 1").get(taskId);
       return previous?{...result,lastObserved:{...JSON.parse(previous.item),checkedAt:previous.recorded,verification:'historical_not_current'}}:result;
     });
   }catch{return {...result,historyWarning:'Remote status history could not be read or recorded.'};}

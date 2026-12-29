@@ -20,6 +20,9 @@ const packageRoot=fileURLToPath(new URL('../',import.meta.url));
 const version=JSON.parse(fs.readFileSync(path.join(packageRoot,'package.json'),'utf8')).version;
 const catalog=fs.mkdtempSync(path.join(os.tmpdir(),'devctx-core-test-catalog-'));
 process.env.DEVCTX_CATALOG_DIR=catalog;
+// This suite exercises the original on-disk v1 format and downgrade compatibility.
+// Shared-store behaviour is exercised by core-282/283/284 and shared migration tests.
+process.env.DEVCTX_STORAGE_MODE='legacy';
 test.after(()=>fs.rmSync(catalog,{recursive:true,force:true}));
 const clientEnv=fixture=>{
   const home=path.join(fixture.dir,'client-home');fs.mkdirSync(home,{recursive:true});

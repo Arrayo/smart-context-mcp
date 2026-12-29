@@ -78,8 +78,11 @@ export const repository = (start,run=git) => {
   const branch = commonDir ? tryGit(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'],run) : null;
   const head = commonDir ? tryGit(root, ['rev-parse', '--verify', 'HEAD'],run) : null;
   const worktrees = commonDir ? discoverWorktrees(root,commonDir,run) : [root];
+  const configuredNamespace=process.env.DEVCTX_TICKET_NAMESPACE|| (commonDir?tryGit(root,['config','--local','--get','devctx.ticketNamespace'],run):null)||'default';
+  if(!/^[A-Za-z0-9_.-]{1,80}$/.test(configuredNamespace))throw new Error('Invalid DevCtx ticket namespace.');
+  const sharedFile=path.resolve(process.env.DEVCTX_SHARED_DB_PATH||(process.env.DEVCTX_CATALOG_DIR?path.join(process.env.DEVCTX_CATALOG_DIR,'shared-2.8.3.sqlite'):path.join(os.homedir(),'.devctx','shared-2.8.3.sqlite')));
   const stateDir = commonDir ? path.join(commonDir, 'devctx') : path.join(root, '.devctx');
-  return { root, commonDir, branch, head, worktrees: [...new Set([root, ...worktrees])],
+  return { root, commonDir, branch, head, sharedFile,ticketNamespace:configuredNamespace, worktrees: [...new Set([root, ...worktrees])],
     legacyRoots:[...new Set([workingRoot,root,...worktrees])],
     stateFile: process.env.DEVCTX_CORE_DB_PATH || path.join(stateDir, 'memory-2.8.sqlite'),
     globalFile: process.env.DEVCTX_CORE_GLOBAL_DB || path.join(os.homedir(), '.devctx', 'memory-2.8-global.sqlite'),

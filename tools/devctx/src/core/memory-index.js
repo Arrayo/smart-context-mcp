@@ -12,8 +12,8 @@ const entries=(source)=>`
     SELECT 'unscoped','',${source}.id WHERE COALESCE(json_array_length(${source}.body,'$.files'),0)=0;
 `;
 export const initializeMemoryIndex=db=>{
-  const lexicalExisted=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_lexical'").get();
-  const existed=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_anchors'").get();
+  const lexicalExisted=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(db.tableName?.('memory_lexical')||'memory_lexical');
+  const existed=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(db.tableName?.('memory_anchors')||'memory_anchors');
   db.exec(`
     CREATE INDEX IF NOT EXISTS memory_exact_prefix
       ON memory(substr(json_extract(body,'$.text'),1,128),json_extract(body,'$.outcome'));
