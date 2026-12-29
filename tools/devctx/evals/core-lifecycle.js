@@ -10,12 +10,15 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { scopedDatabase } from '../src/core/shared-scope.js';
 import { repository } from '../src/core/repository.js';
 
 // Never inherit user overrides that could point a test at a real database.
 for(const key of Object.keys(process.env))if(key.startsWith('DEVCTX_'))delete process.env[key];
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'devctx-lifecycle-'));
 const root=path.join(temp,'repo'), home=path.join(temp,'home');
+process.env.DEVCTX_SHARED_DB_PATH=path.join(home,'shared.sqlite');
+process.env.DEVCTX_CATALOG_DIR=path.join(home,'catalog');
 const script=fileURLToPath(new URL('../scripts/devctx-server.js',import.meta.url));
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
 const n=100, windows=5;
@@ -44,7 +47,7 @@ try {
   fs.writeFileSync(path.join(root,'.gitignore'),'.devctx/\n');
   git(root,'add','.');git(root,'commit','-m','Initial fixtures');
   const roots=[root];
-  for(let i=1;i<windows;i++){const cwd=path.join(temp,'worktree-'+i);git(root,'worktree','add','-b','window-'+i,cwd);roots.push(cwd);}
+  for(let i=1;i<windows;i++){const cwd=path.join(temp,'worktree-'+i);git(root,'worktree','add','-b','worktree-slot_'+i,cwd);roots.push(cwd);}
 
   for(let phase=0;phase<5;phase++) {
     // All five actual worktrees share the Git common directory.
@@ -58,9 +61,9 @@ try {
     }
     if(phase===4) {
       // Aging is a simulation, not elapsed wall time.
-      const db=new DatabaseSync(repository(root).stateFile);
+      const repo=repository(root),raw=new DatabaseSync(repo.sharedFile),db=scopedDatabase(raw,repo);
       db.exec("UPDATE memory SET created='2020-01-01',updated='2020-01-01'; UPDATE tasks SET created='2020-01-01',updated='2020-01-01'");
-      db.close();
+      raw.close();
     }
     const clients=await Promise.all(roots.map(connect));
     try {
@@ -69,7 +72,7 @@ try {
         for(let i=0;i<n;i++) {
           if((i+phase)%windows!==window)continue;
           const item=expected[i], task=(args,error=false)=>call(client,'smart_task',args,error), memory=args=>call(client,'smart_memory',args);
-          const resumed=await task({action:'start',goal:phase%2?`Continuar con ${item.ticket}`:`Continue ${item.ticket}`});
+          const resumed=await task({action:'start',repository:cwd,goal:phase%2?`Continuar con ${item.ticket}`:`Continue ${item.ticket}`});
           sessions++;if(resumed.resumed)resumptions++;else starts++;
           const current=resumed.task;
           if(phase===0){
@@ -119,12 +122,12 @@ try {
     }finally{await Promise.all(clients.map(client=>client.close()));}
     console.log(JSON.stringify({phase:phase+1,sessions,starts,resumptions,servers,testsRun,historyChecks,staleChecks,avoidChecks}));
   }
-  const db=new DatabaseSync(repository(root).stateFile,{readOnly:true});
+  const repo=repository(root),raw=new DatabaseSync(repo.sharedFile,{readOnly:true}),db=scopedDatabase(raw,repo);
   try{
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
     for(const table of ['tasks','memory','evidence','revisions'])assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,n);
-  }finally{db.close();}
+  }finally{raw.close();}
   assert.equal(starts,n);assert.equal(resumptions,n*4);
   console.log(JSON.stringify({result:'PASS',tickets:n,worktrees:windows,sessions,starts,resumptions,servers,testsRun,historyChecks,staleChecks,avoidChecks,integrity:'ok'}));
 }finally{fs.rmSync(temp,{recursive:true,force:true});}

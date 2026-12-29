@@ -3,6 +3,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
 import { importLegacy } from './migration.js';
+import { sharedMode } from './shared-scope.js';
+import { openSharedStore } from './shared-store.js';
 import { initializeMemoryIndex } from './memory-index.js';
 
 export const now = () => new Date().toISOString();
@@ -34,7 +36,7 @@ const assertKnownFormat = db => {
   if(!version) throw new Error('Unknown database format; preserve the original.');
   if(version!=='1') throw new Error('Unsupported memory schema; preserve the database and upgrade the server.');
 };
-const beginStoreTransaction = (db,timeout) => {
+const beginStoreTransaction = (db,timeout,assertFormat=assertKnownFormat) => {
   const deadline=performance.now()+timeout;
   let delay=5;
   for(;;) {
@@ -44,7 +46,7 @@ const beginStoreTransaction = (db,timeout) => {
       db.exec('PRAGMA busy_timeout='+Math.max(1,Math.min(200,Math.ceil(deadline-performance.now())))+'; PRAGMA foreign_keys=ON;');
       if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal') {
         // Validate before changing journal settings on someone else's database.
-        assertKnownFormat(db);
+        assertFormat(db);
         if(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode!=='wal') throw new Error('Unable to enable WAL for the memory database.');
       }
       db.exec('BEGIN IMMEDIATE');
@@ -58,6 +60,7 @@ const beginStoreTransaction = (db,timeout) => {
   }
 };
 export const openStore = (repo, scope = 'project', operation = db => db) => {
+  if(scope==='project'&&sharedMode(repo))return openSharedStore(repo,operation,{schema:SCHEMA,begin:beginStoreTransaction,initializeMemoryIndex,importLegacy});
   if (scope === 'global' && !repo.globalEnabled) throw new Error('Global memory is disabled. Set DEVCTX_GLOBAL_MEMORY=true to opt in.');
   const file = scope === 'global' ? repo.globalFile : repo.stateFile;
   if(fs.existsSync(file)&&fs.lstatSync(file).isSymbolicLink())throw new Error('Memory database must not be a symlink.');

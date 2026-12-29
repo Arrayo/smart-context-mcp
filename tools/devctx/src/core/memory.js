@@ -2,6 +2,8 @@ import { openStore, json, parse, now } from './database.js';
 import { fingerprintFiles, safeRelative } from './repository.js';
 import { clean, normal, words, negated, safeRequest, redactValue, reportRedaction } from './text.js';
 import { evidenceView } from './verification.js';
+import { searchMarkdown } from './markdown.js';
+import { evidenceInRepo } from './shared-scope.js';
 import { refreshMemoryLexical } from './memory-index.js';
 
 const rowBody = row => redactValue(parse(row.body));
@@ -77,7 +79,7 @@ const decorateRecall = (db,row,repo,scope) => {
   if(conflicts.length && entry.recommendation==='candidate') entry.recommendation='recheck';
   if(entry.evidenceId) {
     const proof=db.prepare('SELECT * FROM evidence WHERE id=?').get(entry.evidenceId);
-    const evidence=proof?evidenceView(proof,repo):null;
+    const evidence=proof&&evidenceInRepo(db,repo,parse(proof.body))?evidenceView(proof,repo):null;
     entry.linkedEvidence=evidence?{id:evidence.id,status:evidence.status,freshness:evidence.freshness,verification:evidence.verification}:{status:'missing'};
     if(entry.recommendation==='candidate'&&(!evidence||evidence.status!=='passed'||evidence.freshness!=='same_snapshot'))entry.recommendation='recheck';
   }
@@ -141,7 +143,15 @@ const lexicalSearch=(db,query,terms,aliasTarget,filter)=>{
   return [...hits.values()].sort((a,b)=>b.score-a.score||b.updated.localeCompare(a.updated)||a.id.localeCompare(b.id));
 };
 
-export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status,outcome,offset=0,limit=8,includeLegacy=true}={}) => {
+export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status,outcome,offset=0,limit=8,includeLegacy=true,markdown=null}={}) => {
+  const combine=(hits,render,retrieval)=>{
+    const merged=[...hits.map(hit=>({hit,score:hit.score,markdown:false})),
+      ...(markdown?.entries||[]).map(entry=>({hit:entry,score:entry.score,markdown:true}))];
+    merged.sort((a,b)=>b.score-a.score||Number(a.markdown)-Number(b.markdown));
+    const entries=merged.slice(offset,offset+limit).map(item=>item.markdown?item.hit:render(item.hit));
+    return {entries,total:merged.length,nextOffset:offset+limit<merged.length?offset+limit:null,retrieval,
+      ...(markdown?{markdown:markdown.report}: {})};
+  };
   const terms=words(query);
   const aliasTarget=query?(db.prepare('SELECT id FROM aliases WHERE alias=?').get(query)?.id??null):null;
   const filter=bodyFilter({status,outcome,includeLegacy});
@@ -153,11 +163,10 @@ export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status
     [...filter.params,json(files),json(symbols),query||null,aliasTarget]):[];
   const anchored=anchorRows.length>0;
   if(!anchored){
-    if(!query)return {entries:[],total:0,nextOffset:null,retrieval:'no exact file/symbol matches'};
+    if(!query)return combine([],()=>null,'no exact memory file/symbol matches');
     const ranked=lexicalSearch(db,query,terms,aliasTarget,filter);
-    const entries=ranked.slice(offset,offset+limit).map(hit=>({...decorateRecall(db,getRow(db,hit.id),repo,scope),score:Number(hit.score.toFixed(3))}));
-    return {entries,total:ranked.length,nextOffset:offset+limit<ranked.length?offset+limit:null,
-      retrieval:scoped?'no exact context match; lexical fallback (technical bilingual aliases, not embedding semantics)':'lexical + technical bilingual aliases + exact file/symbol; not embedding semantics'};
+    return combine(ranked,hit=>({...decorateRecall(db,getRow(db,hit.id),repo,scope),score:Number(hit.score.toFixed(3))}),
+      scoped?'no exact context match; lexical fallback (technical bilingual aliases, not embedding semantics)':'lexical + technical bilingual aliases + exact file/symbol; not embedding semantics');
   }
   const docs=anchorRows.map(row=>{
     const body=rowBody(row);
@@ -174,20 +183,19 @@ export const searchMemoryRows = (db,repo,scope,{query,files=[],symbols=[],status
     const relevant=exactFile||exactSymbol||exactKey||(terms.size===1?matched.length===1:matched.length>=2&&lexical>=0.32);
     return {row,score:lexical+(exactFile?2:0)+(exactSymbol?3:0)+(exactKey?5:0),relevant};
   }).filter(hit=>hit.relevant).sort((a,b)=>b.score-a.score||b.row.updated.localeCompare(a.row.updated)||a.row.id.localeCompare(b.row.id));
-  const entries=ranked.slice(offset,offset+limit).map(hit=>({...decorateRecall(db,hit.row,repo,scope),score:Number(hit.score.toFixed(3))}));
-  return {entries,total:ranked.length,nextOffset:offset+limit<ranked.length?offset+limit:null,
-    retrieval:'exact file/symbol/key context first; lexical ranking within matching context'};
+  return combine(ranked,hit=>({...decorateRecall(db,hit.row,repo,scope),score:Number(hit.score.toFixed(3))}),
+    'exact file/symbol/key context first; lexical ranking within matching context');
 };
 const checkRevision = (row,revision) => {
   if(row && row.revision!==revision) throw new Error('Revision conflict: expectedRevision='+row.revision+' for '+row.id+'. Read it before updating.');
   if(!row && revision!==undefined) throw new Error('Memory key does not exist.');
 };
-export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') => {
+export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project',markdown=null) => {
     args=safeRequest(args);
     const {action,key,expectedRevision,offset=0,limit=8}=args;
     if(action==='search') {
       if(!args.query?.trim()&&!args.files?.length&&!args.symbols?.length) throw new Error('Search requires query, files or symbols. Use list for inventory.');
-      return {success:true,...searchMemoryRows(db,repo,scope,{...args,files:(args.files||[]).map(file=>safeRelative(repo.root,file))})};
+      return {success:true,...searchMemoryRows(db,repo,scope,{...args,markdown,files:(args.files||[]).map(file=>safeRelative(repo.root,file))})};
     }
     if(action==='list') {
       // Inventory intentionally includes tombstones unless status is supplied.
@@ -196,6 +204,7 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
       const rows=db.prepare('SELECT * FROM memory WHERE '+filter.where+' ORDER BY updated DESC,id LIMIT ? OFFSET ?').all(...filter.params,limit,offset);
       return {success:true,entries:rows.map(row=>decorateRecall(db,row,repo,scope)),total,nextOffset:offset+limit<total?offset+limit:null};
     }
+    if(key?.startsWith('markdown:'))throw new Error('Markdown results are read-only source excerpts. Edit the source file with your normal editor, then search again.');
     if(!key) throw new Error('A stable memory key is required.');
     const row=getRow(db,key);
     if(action==='get') {
@@ -233,7 +242,7 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
     if(args.evidenceId) {
       if(scope==='global') throw new Error('Attach project evidence to project memory only.');
       const proof=db.prepare('SELECT body FROM evidence WHERE id=?').get(args.evidenceId);
-      if(!proof) throw new Error('Evidence ID not found in this repository.');
+      if(!proof||!evidenceInRepo(db,repo,parse(proof.body))) throw new Error('Evidence ID not found in this repository.');
       if(body.outcome==='worked'&&parse(proof.body).status!=='passed')throw new Error('A worked lesson cannot cite a non-passing test as supporting evidence. Record the failed attempt or cite a passing run.');
       body.evidenceId=args.evidenceId;
     }
@@ -255,5 +264,6 @@ export const applyMemoryOperation = (db,repo,args,scope=args.scope||'project') =
 };
 export const memoryOperation=(repo,args)=>{
   const sanitized=safeRequest(args);
-  return reportRedaction(openStore(repo,sanitized.scope||'project',db=>applyMemoryOperation(db,repo,sanitized)),json(sanitized)!==json(args));
+  const markdown=sanitized.action==='search'?searchMarkdown(repo,sanitized):null;
+  return reportRedaction(openStore(repo,sanitized.scope||'project',db=>applyMemoryOperation(db,repo,sanitized,sanitized.scope||'project',markdown)),json(sanitized)!==json(args));
 };

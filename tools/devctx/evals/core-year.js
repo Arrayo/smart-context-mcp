@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { scopedDatabase } from '../src/core/shared-scope.js';
 import { repository } from '../src/core/repository.js';
 import { taskOperation } from '../src/core/task.js';
 import { memoryOperation } from '../src/core/memory.js';
@@ -19,7 +20,8 @@ import { handleHook } from '../src/core/hooks.js';
 
 for(const key of Object.keys(process.env))if(key.startsWith('DEVCTX_'))delete process.env[key];
 const script=fileURLToPath(import.meta.url),server=fileURLToPath(new URL('../scripts/devctx-server.js',import.meta.url));
-const n=1000, windows=5, phases=10;
+const n=Number(process.env.YEAR_TICKETS||1000), windows=5, phases=10;
+if(!Number.isInteger(n)||n<100||n>1000||n%100!==0)throw new Error('YEAR_TICKETS must be a multiple of 100 between 100 and 1000.');
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe'}).trim();
 const ticket=i=>'YEAR-'+(10000+i), id=i=>'year-task-'+i, symbol=i=>'discountRule'+i, file=i=>'rules/rule-'+i+'.js';
 const renamed=i=>i%100===2, removed=i=>i%100===3, changed=i=>i%20===1;
@@ -80,7 +82,7 @@ const runWorker=(cwd,phase,window)=>{
         if(phase===2){
           const known=result.entries.find(entry=>entry.key===key(i,'rule'));
           if(changed(i)||renamed(i)||removed(i)){assert.equal(known.freshness,'needs_review');m.staleChecks++;}
-          if(i%10===0){assert.equal(resumed.recentEvidence[0].freshness,'stale');m.staleChecks++;}
+          if(i%10===0){assert.equal(resumed.recentEvidence[0].freshness,'different_branch');m.staleChecks++;}
           if(i%10===0){assert.throws(()=>task({action:'save',taskId,expectedRevision:resumed.task.revision-1,update:{nextStep:'wrong'}}),/revision conflict/i);m.revisionConflicts++;}
         }
         if(phase===3){
@@ -143,7 +145,7 @@ const protocolCheck=async(cwd,phase,i,home)=>{
   const transport=new StdioClientTransport({command:process.execPath,args:[server],cwd,env:{...process.env,HOME:home,USERPROFILE:home,DEVCTX_PROJECT_ROOT:cwd,DEVCTX_GLOBAL_MEMORY:'false'},stderr:'pipe'});
   try{
     await client.connect(transport);transport.stderr?.resume();
-    const response=await client.callTool({name:'smart_task',arguments:{action:'start',ticket:ticket(i)}},undefined,{timeout:60000});
+    const response=await client.callTool({name:'smart_task',arguments:{action:'start',ticket:ticket(i),repository:cwd}},undefined,{timeout:60000});
     assert.equal(!!response.isError,false);
     const result=JSON.parse(response.content[0].text);
     assert.equal(result.task.taskId,id(i));assert.equal(result.task.nextStep,'step-'+phase+'-'+i);
@@ -163,8 +165,9 @@ const simulate=async()=>{
     fs.writeFileSync(path.join(root,'smoke.test.js'),"import test from 'node:test'; import assert from 'node:assert/strict'; const i=Number(process.env.YEAR_RULE_INDEX); test('discount rule identity',async()=>assert.equal((await import('./rules/rule-'+i+'.js'))['discountRule'+i],i));\n");
     git(root,'add','.');git(root,'commit','-m','Initial pricing module');
     const roots=[root];
-    for(let w=1;w<windows;w++){const cwd=path.join(temp,'worktree-'+w);git(root,'worktree','add','-b','year-window-'+w,cwd);roots.push(cwd);}
-    const state=repository(root).stateFile;
+    for(let w=1;w<windows;w++){const cwd=path.join(temp,'worktree-'+w);git(root,'worktree','add','-b','year-slot_'+w,cwd);roots.push(cwd);}
+    process.env.DEVCTX_SHARED_DB_PATH=path.join(home,'.devctx','shared-2.8.3.sqlite');
+    const project=repository(root),state=project.sharedFile;
     for(let phase=0;phase<phases;phase++){
       const began=performance.now();
       if(phase===2||phase===7){
@@ -180,10 +183,10 @@ const simulate=async()=>{
         }
       }
       if(phase===8){
-        const db=new DatabaseSync(state),old='2025-01-01T00:00:00.000Z';
+        const raw=new DatabaseSync(state),db=scopedDatabase(raw,project),old='2025-01-01T00:00:00.000Z';
         db.prepare('UPDATE memory SET created=?,updated=?').run(old,old);
         db.prepare('UPDATE tasks SET created=?,updated=?').run(old,old);
-        db.close();
+        raw.close();
       }
       // Wait for every worker before cleanup; no leftover process may write.
       const settled=await Promise.allSettled(roots.map((cwd,w)=>launch(cwd,phase,w,home)));
@@ -198,10 +201,10 @@ const simulate=async()=>{
       await Promise.all(roots.map((cwd,w)=>protocolCheck(cwd,phase,w,home)));protocolChecks+=windows;
       for(const k of Object.keys(sums))if(k!=='latencies'&&k!=='rssMiB')sums[k]+=round[k];
       sums.latencies.push(...round.latencies);sums.rssMiB=Math.max(sums.rssMiB,round.rssMiB);
-      const db=new DatabaseSync(state,{readOnly:true}),memories=db.prepare('SELECT count(*) n FROM memory').get().n;db.close();
+      const raw=new DatabaseSync(state,{readOnly:true}),db=scopedDatabase(raw,project),memories=db.prepare('SELECT count(*) n FROM memory').get().n;raw.close();
       console.log(JSON.stringify({phase:phase+1,sessions:sums.sessions,starts:sums.starts,resumptions:sums.resumptions,memories,workers,protocolChecks,sessionMs:quantiles(round.latencies),seconds:Number(((performance.now()-began)/1000).toFixed(1)),maxWorkerRssMiB:round.rssMiB,dbBytes:fs.statSync(state).size}));
     }
-    const db=new DatabaseSync(state,{readOnly:true});
+    const raw=new DatabaseSync(state,{readOnly:true}),db=scopedDatabase(raw,project);
     try{
       assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
       assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
@@ -211,7 +214,7 @@ const simulate=async()=>{
       assert.equal(sums.historyChecks,n);assert.equal(sums.isolatedRecalls,n*(phases-1));
       const {latencies,...metrics}=sums;
       console.log(JSON.stringify({result:'PASS',...metrics,workers,protocolChecks,worktrees:windows,counts,integrity:'ok',sessionMs:quantiles(latencies),dbBytes:fs.statSync(state).size}));
-    }finally{db.close();}
+    }finally{raw.close();}
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
 };
 if(process.argv[2]==='--worker')console.log(JSON.stringify(runWorker(process.argv[3],Number(process.argv[4]),Number(process.argv[5]))));

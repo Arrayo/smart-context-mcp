@@ -73,16 +73,19 @@ test('real hook executable follows external file, never creates a ticket from a 
   const output=hook('SessionStart',{source:'compact'});assert.match(output,/FRONT-1586/);
   assert.equal(task(a,{action:'list'}).total,0);assert.equal(task(b,{action:'list'}).total,1);
 });
-test('same ticket in two repos is ambiguous, worktree branch selected for task ID',t=>{
+test('same ticket in two repos is one task; worktree branch selected for task ID',t=>{
   const {dir,create}=setup(t),a=create('one'),b=create('two','FRONT-99');
   const work=path.join(dir,'other checkout');git(a.root,'worktree','add','-b','FRONT-99',work);
   const other=repository(work),first=start(other,'FRONT-99','One'),second=start(b,'FRONT-99','Two');
-  assert.throws(()=>resolveTaskRepo(a,{action:'start',ticket:'FRONT-99'}),/ambiguous/);
-  assert.equal(resolveTaskRepo(a,{action:'get',taskId:first.taskId}).root,other.root);
-  assert.equal(resolveTaskRepo(a,{action:'get',taskId:second.taskId}).root,b.root);
-  assert.match(event(a,'ambiguous','UserPromptSubmit',{prompt:'FRONT-99'}),/multiple repositories/);
-  event(a,'ambiguous','PostToolUse',edit(path.join(b.root,'component.js')));
-  assert.equal(task(b,{action:'get',taskId:second.taskId}).activityTotal,0);
+  assert.equal(first.taskId,second.taskId);
+  assert.equal(resolveTaskRepo(a,{action:'start',ticket:'FRONT-99'}).root,other.root);
+  assert.equal(resolveTaskRepo(b,{action:'get',taskId:first.taskId}).root,b.root);
+  assert.match(event(a,'multi','UserPromptSubmit',{prompt:'FRONT-99'}),/FRONT-99/);
+  event(a,'multi','PreToolUse',edit(path.join(b.root,'component.js')));
+  event(a,'multi','PostToolUse',edit(path.join(b.root,'component.js')));
+  const state=task(b,{action:'get',taskId:second.taskId});
+  assert.equal(state.repositories.length,2);
+  assert.equal(state.activity.filter(x=>x.kind==='file').length,1);
 });
 test('remote status only when opted in, same commit required, never auto-completes',async t=>{
   const {create}=setup(t),a=create('one','FRONT-15');git(a.root,'remote','add','origin','https://github.com/example/project.git');

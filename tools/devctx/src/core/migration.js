@@ -3,6 +3,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { digest } from './repository.js';
 import { inferredTicket, redactValue } from './text.js';
+import { importTaskRow } from './memberships.js';
+import { identity } from './shared-scope.js';
 import { hashProjectPath } from '../global-memory/scrub.js';
 
 const parse = (text,fallback=null) => text == null ? fallback : JSON.parse(text);
@@ -38,7 +40,7 @@ const bodyOf = (row,prefix='') => ({
   invalidationReason:row.invalidation_reason || undefined, legacy:true,
   ...(row.test_verification_json && parse(row.test_verification_json) ? {legacyVerification:parse(row.test_verification_json)} : {}),
 });
-const projectImport = (db, old, source,prefix='') => {
+const projectImport = (db, old, source,prefix='',repo) => {
   if (!table(old,'sessions') && !table(old,'project_knowledge')) throw new Error('Unrecognized legacy state database; keep the original and inspect it.');
   const sessionMap=new Map(), latestByTask=new Map();
   for (const row of rows(old,'sessions').sort((a,b)=>String(a.updated_at).localeCompare(String(b.updated_at)))) {
@@ -53,13 +55,18 @@ const projectImport = (db, old, source,prefix='') => {
     const oldTask=row.task_id || row.session_id;
     const superseded=latestByTask.get(oldTask)!==row.session_id;
     const originalId=superseded?row.session_id:oldTask;
-    const id=importedKey(db,'tasks',originalId,source);
+    const id=db.shared?(redactValue(originalId)===originalId?originalId:'legacy-redacted:'+digest(originalId).slice(0,32)):importedKey(db,'tasks',originalId,source);
     const goal=redactValue(row.goal || snapshot.goal || 'Imported task');
     const state={...snapshot,goal,status:row.status==='completed'?'completed':row.status==='blocked'?'blocked':'open',
       nextStep:row.next_step || snapshot.nextStep || '', questions:parse(row.unresolved_questions_json,snapshot.unresolvedQuestions||[]),
       blockers:parse(row.blockers_json,snapshot.blockers||[]),files:(snapshot.files||snapshot.touchedFiles||[]).map(file=>prefix?path.posix.join(prefix,file):file),legacySessionId:row.session_id,legacy:true,...(superseded?{legacySuperseded:true,legacyStatus:row.status,status:'archived'}:{})};
-    db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)').run(id,inferredTicket(redactValue(row.branch_name||snapshot.branchName))||inferredTicket(goal),redactValue(row.branch_name||snapshot.branchName||null),goal,json(state),1,timestamp(row.created_at),timestamp(row.updated_at));
-    sessionMap.set(row.session_id,id);
+    const ticket=inferredTicket(redactValue(row.branch_name||snapshot.branchName))||inferredTicket(goal);
+    const branch=redactValue(row.branch_name||snapshot.branchName||null),created=timestamp(row.created_at),updated=timestamp(row.updated_at);
+    if(db.shared)sessionMap.set(row.session_id,importTaskRow(db,repo,{id,ticket,branch,goal,state:json(state),revision:1,created,updated},source));
+    else {
+      db.prepare('INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)').run(id,ticket,branch,goal,json(state),1,created,updated);
+      sessionMap.set(row.session_id,id);
+    }
   }
   const map=new Map();
   for(const row of rows(old,'project_knowledge')) {
@@ -86,7 +93,7 @@ const projectImport = (db, old, source,prefix='') => {
     if(!entry) continue;
     const originalId=entry.verification?.id;
     const id=originalId&&redactValue(originalId)===originalId?originalId:'legacy:'+digest(source+row.key+side).slice(0,32);
-    db.prepare('INSERT OR IGNORE INTO evidence VALUES (?,?,?,?)').run(id,null,json({...entry,provenance:'legacy_observed',legacy:true}),timestamp(entry.recordedAt));
+    db.prepare('INSERT OR IGNORE INTO evidence VALUES (?,?,?,?)').run(id,null,json({...entry,provenance:'legacy_observed',legacy:true,...(db.shared?{repositoryId:identity(repo),repository:repo.root,worktree:null,originWorktreeUnknown:true}:{})}),timestamp(entry.recordedAt));
     evidence++;
   }
   return {tasks:sessionMap.size,explicitMemory:map.size,evidence,routineLegacyLessonsNotPromoted:rows(old,'project_knowledge').filter(row=>row.kind!=='reported_knowledge').length,originalPreserved:true};
@@ -111,9 +118,9 @@ export const importLegacy = (db,repo,scope) => {
     for(const root of repo.legacyRoots||repo.worktrees) {
       const owner=repo.worktrees.filter(worktree=>root===worktree||root.startsWith(worktree+path.sep)).sort((a,b)=>b.length-a.length)[0]||repo.root;
       const prefix=path.relative(owner,root).split(path.sep).join('/');
-      withSource(db,path.join(root,'.devctx','state.sqlite'),'project',(old,source)=>projectImport(db,old,source,prefix));
+      withSource(db,path.join(root,'.devctx','state.sqlite'),'project',(old,source)=>projectImport(db,old,source,prefix,repo));
     }
-    if(process.env.DEVCTX_STATE_DB_PATH) withSource(db,process.env.DEVCTX_STATE_DB_PATH,'project',(old,source)=>projectImport(db,old,source));
+    if(process.env.DEVCTX_STATE_DB_PATH) withSource(db,process.env.DEVCTX_STATE_DB_PATH,'project',(old,source)=>projectImport(db,old,source,'',repo));
   }
   // Existing global store is only consulted on opt-in, with old per-project hashes respected.
   if(repo.globalEnabled) withSource(db,repo.globalLegacy,scope,(old,source)=>globalImport(db,old,source,repo,scope));

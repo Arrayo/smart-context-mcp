@@ -1,4 +1,4 @@
-# Smart Context MCP 2.8.2 — DevCtx
+# Smart Context MCP 2.8.3 — DevCtx
 
 **Persistent technical memory and ticket continuity for coding agents.**
 
@@ -6,10 +6,18 @@ DevCtx helps an agent resume work without having to reconstruct every previous d
 
 Version 2.8.0 deliberately focuses on a three-tool core. It replaces the broader 2.7 API with task continuity, durable knowledge and change review. No claimed token-savings percentage, forced task calls or background code indexing.
 
-### What changes in 2.8.2
+### What changes in 2.8.3
+
+- One task per exact ticket in a configured namespace, even when work spans different Git repositories and worktrees. Each membership has its own branch, Git facts, files and test evidence. Project knowledge remains isolated by Git common directory.
+- Compound shell commands are observed conservatively: redirections, conditional chains, sequential steps and pipelines are recognized; uncertain runner results are reported as incomplete, never as proven passes. Compare pre/post HEAD to capture commits even inside compound commands.
+- Session closure is distinct from completing a ticket. Local Git can suggest integrated work without a provider CLI; a multi-repository ticket is a candidate only when all recorded branches qualify and nothing remains pending. No automatic completion.
+- Optional read-only Markdown recall together with project memory, with source paths, line ranges and fresh reads. No changes to the notes and no automatic promotion into durable lessons.
+- Transactional migration of known repositories, with consistent backups, preserved sources, explicit conflicts and a lossless rollback export. Stop previous clients before upgrading.
+
+### Earlier 2.8.2 improvements
 
 - Follow the actual edited file or unambiguous shell working directory, including linked worktrees and sibling repositories. New ticket mentions defer creation until there is concrete repository context.
-- Resume an exact known ticket across registered repositories, including after compaction. Ambiguous ticket matches require disambiguation; paths and temporary client identifiers do not create tickets. Set `DEVCTX_TICKET_PREFIXES=FRONT,CT` to restrict implicit inference to your own project prefixes and enable automatic creation on shared branches. Without configured prefixes, a new unknown ticket needs an actual matching branch or explicit task start; an uncertain prompt stays silent.
+- Resume an exact known ticket across registered repositories, including after compaction. Paths and temporary client identifiers do not create tickets. Set `DEVCTX_TICKET_PREFIXES=FRONT,CT` to restrict implicit inference to your own project prefixes and enable automatic creation on shared branches. Without configured prefixes, a new unknown ticket needs an actual matching branch or explicit task start; an uncertain prompt stays silent.
 - Ask “Where was I?” or use `smart_task(action="overview")` for open tickets, blockers, waiting-for, next step, local branch/commit/upstream facts and last test evidence. The optional `repository` absolute path selects an actual repository or worktree; it does not add another MCP tool.
 - Observe supported test commands (including direct Vitest and package-manager execution), commits, changed files, push and change-request command outcomes. A hook result without a runner exit code is not proven verification.
 - Optional read-only remote status via existing authenticated `gh` (GitHub.com) or `glab` (GitLab.com and explicitly allowed GitLab hosts), enabled with `DEVCTX_REMOTE_STATUS=true`. No login, fetch, push, merge or automatic ticket completion is performed by DevCtx. Matching merged PR/MR is flagged for closure; remote checks/pipelines must match the exact commit.
@@ -25,10 +33,10 @@ Version 2.8.0 deliberately focuses on a three-tool core. It replaces the broader
 
 ## Quick start
 
-Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.2**.
+Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.3**.
 
 ```bash
-npm install -g smart-context-mcp@2.8.2
+npm install -g smart-context-mcp@2.8.3
 smart-context-server --version
 # Run from the project directory:
 smart-context-init --target . --clients all
@@ -63,15 +71,15 @@ For agents and MCP client developers:
 2. Save decisions, failed attempts, questions, blockers and next steps with `smart_task(action="save", taskId, expectedRevision, update)`. Fields omitted are preserved; use `update.append: {decisions: ["new decision"]}` to add unique items, or use the ordinary list field to replace it explicitly. An explicitly empty array clears that field. Replacement reports how many entries were removed. Use `update.lessons` to save explicitly curated reusable knowledge atomically with the checkpoint.
 3. Save durable knowledge separately with `smart_memory(action="save", key, text, evidence, outcome, files, symbols, tags)`. Use a stable key and `expectedRevision` when revising existing content. Use `outcome="failed"` for failed approaches, attach `evidenceId` when appropriate, and tag known traps with `pitfall`.
 4. Record externally run tests via `smart_task(action="record_test", taskId, test={command,exitCode,output,counts})` if a hook did not capture them. Provide output and/or counts; they must agree if both are supplied. External declarations are not independent verification by DevCtx.
-5. On session close, checkpoint open items with `action="close"`; set `update.status="completed"` only when the ticket is actually resolved: clear questions, blockers, waitingFor and nextStep. `reset` and `archive` preserve the task, memory and evidence.
+5. On session close, checkpoint open items with `action="close"` (the response explicitly distinguishes session closure from ticket completion); set `update.status="completed"` only when the ticket is actually resolved: clear questions, blockers, waitingFor and nextStep. `reset` and `archive` preserve the task, memory and evidence.
 
-The personal repository catalog under `~/.devctx/catalog-2.8/` stores registered worktree paths and per-client session bindings, not a second copy of knowledge. The catalog is populated when the 2.8.2 server or hooks encounter a Git repository; open previously used repositories once to register them. It does not scan your disk. Unavailable repositories are reported by overview; explicit repository selection resolves ambiguous ticket IDs. A deleted worktree does not delete its repository's database.
+The personal repository catalog under `~/.devctx/catalog-2.8/` stores registered worktree paths and per-client session bindings, not a second copy of knowledge. The catalog is populated when the server or hooks encounter a Git repository; open previously used repositories once to register them. It does not scan your disk. Unavailable repositories remain visible in overview; use explicit repository selection for operations such as recording a test or reviewing a diff when a ticket spans several repositories. A deleted worktree does not delete its task history.
 
 There is no implicit global active session. Task checkpoint writes require the exact task ID and optimistic revision. Inspecting another task with `get` does not switch the automatic hook binding. List, activity and evidence views expose pagination.
 
 ## Memory and reliability
 
-- **One repository, one database.** Linked Git worktrees share task state, knowledge and evidence. File freshness is evaluated against the current worktree.
+- **One local task ledger.** A ticket is unique within its namespace. Git repositories and worktree branches have separately tracked activity and evidence; project knowledge and file freshness remain scoped to the repository and current worktree. Unticketed tasks remain repository/branch-specific.
 - **No expiry by age.** Memory saved explicitly does not disappear merely because it is old. Invalidated content stays available as historical avoid guidance, and revisions remain in history until explicit deletion. Resetting or archiving a ticket does not delete its durable knowledge.
 - **Learn from failures.** Lessons can be worked, failed, partial or unverified. Failed or invalidated lessons are returned with historical avoid guidance, not as successful solutions. Routine task status belongs in a task checkpoint, not permanent memory.
 - **Update rather than accumulate.** Exact duplicates (same text, outcome, file and symbol references), including a trailing period difference in simple prose, alias to the existing key. Revisions are retained until explicit deletion. Possible paraphrases and contradictions are flagged for review, not automatically merged.
@@ -91,13 +99,13 @@ There is no implicit global active session. Task checkpoint writes require the e
 
 `smart-context-init --target . --clients claude` installs non-blocking Claude Code hooks. A relevant failed approach or trap can be returned before editing a file; otherwise the hook stays quiet. Known failures and explicit traps take precedence over ordinary notes. Hooks do not force an MCP call or modify tool permissions. An external watchdog bounds the worker even when synchronous SQLite or Git operations stall; timed-out hooks fail open.
 
-Ambiguous multi-ticket prompts pause automatic attribution until a ticket is selected. Changing branches pauses attribution to the previous task; an observed checkout of a recognized ticket branch can select the new one. File paths in tool inputs, not paths in prose, determine which repository receives activity. Literal `cd DIR && command` and `git -C DIR ...` are supported; uncertain compound commands are skipped. The hooks also recognize simple literal shell file edits. A hook cannot guarantee capture of arbitrary shell programs, hidden editor actions, or external CI/test runs. Managed configurations prefer the actual launch worktree only if Git proves it belongs to the configured repository; otherwise they keep the configured root.
+Ambiguous multi-ticket prompts pause automatic attribution until a ticket is selected. Changing branches pauses attribution to the previous task; an observed checkout of a recognized ticket branch can select the new one. File paths in tool inputs, not paths in prose, determine which repository receives activity. Literal `cd DIR && command` and `git -C DIR ...` are supported; Compound commands with redirections, conditional chains, sequential steps and pipelines are observed conservatively. Results that cannot be attributed to an individual command produce a warning instead of a fabricated pass. The hooks also recognize simple literal shell file edits. A hook cannot guarantee capture of arbitrary shell programs, hidden editor actions, or external CI/test runs. Managed configurations prefer the actual launch worktree only if Git proves it belongs to the configured repository; otherwise they keep the configured root.
 
 **Limits:** MCP alone cannot intercept every action in every coding client. Hooks see only the events delivered by the client and may miss arbitrary shell edits, unusual test commands, external executions or events lost when a hook times out. Test commands without an explicit runner exit code are marked incomplete, not proven passed. For a simple pipeline such as `npx vitest run | tail -20`, the shell exit code is not treated as the runner exit code. Agents still need to record decisions and failed approaches explicitly; DevCtx does not mine private chat transcripts. Manual checkpoints and declared test registration are available on every supported client.
 
 ### Remote verification (optional)
 
-Set `DEVCTX_REMOTE_STATUS=true` in the MCP server environment after authenticating the appropriate native CLI yourself. GitHub.com and GitLab.com are supported; GitLab self-managed host names require explicit opt-in via `DEVCTX_GITLAB_HOSTS=gitlab.example.com`. This queries the repository's configured `origin` on task start/get/overview only, with bounded timeouts. Nothing is pushed or modified remotely. The last checked PR/MR/pipeline state is kept in task activity as historical evidence, clearly marked not current if a later query fails. Local upstream tracking refs can be stale and are labeled as local. A merged matching PR/MR is a **closure candidate**, not proof that the entire ticket is done. Fork-based, ambiguous, unsupported and unauthorized remote matches are not treated as verified. Tests without an actual runner exit code show reported counts where available, not an independently proven passing run.
+Set `DEVCTX_REMOTE_STATUS=true` in the MCP server environment after authenticating the appropriate native CLI yourself. GitHub.com and GitLab.com are supported; GitLab self-managed host names require explicit opt-in via `DEVCTX_GITLAB_HOSTS=gitlab.example.com`. This queries the repository's configured `origin` on task start/get/overview only, with bounded timeouts. Nothing is pushed or modified remotely. The last checked PR/MR/pipeline state is kept in task activity as historical evidence, clearly marked not current if a later query fails. Local upstream tracking refs can be stale and are labeled as local. A merged matching PR/MR is a **closure candidate**, not proof that the entire ticket is done. If provider checks are unavailable, local Git can suggest closure when distinct recorded branch commits are ancestors of an unambiguous integration ref (configure `DEVCTX_INTEGRATION_BRANCH` if needed). Local ancestry is not remote MR verification and cannot reliably detect squash/rebase merges. Pending items and dirty or unavailable worktrees are reported. No task is automatically completed. Fork-based, ambiguous, unsupported and unauthorized remote matches are not treated as verified. Tests without an actual runner exit code show reported counts where available, not an independently proven passing run.
 
 ## Security and review limitations
 
@@ -107,7 +115,11 @@ Review is a static, bounded aid, not a compiler or comprehensive security/logic 
 
 ## Verified results
 
-### 2.8.2 multi-repository acceptance
+### 2.8.3 regression coverage
+
+`tests/core-283.test.js` covers compound capture, attribution, and closure proposals. `tests/core-284.test.js` covers canonical identity, namespace and evidence isolation, worktrees, concurrent writes, migration and rollback, and opt-in Markdown recall. Tests use isolated repositories and homes. They do not prove value on real working days or every possible shell command.
+
+### Historical 2.8.2 multi-repository acceptance
 
 Run `node --test --test-concurrency=1 tests/core-282.test.js` from the package directory. The isolated suite exercises exact ticket routing across repositories and worktrees, a real stdio client and hook executable, branch changes, pre-edit warnings, Vitest observations, actual Git commits/pushes to a local bare remote, task overview, ambiguous identity and fake GitHub/GitLab provider responses. It also simulates a five-ticket workday across three temporary repositories with actual Node test runs and cold resumption without Markdown notes. No production repository or authenticated remote provider is used in this test. Production value still needs a real working-day comparison.
 
@@ -164,9 +176,16 @@ These are controlled engineering tests, not 10,000 actual AI-agent conversations
 
 ## Storage, migration and diagnosis
 
-The repository database is stored under the **Git common directory** at `devctx/memory-2.8.sqlite`; non-Git directories use `.devctx/memory-2.8.sqlite`. Keep the database local and private. Derived indexes are rebuilt from authoritative memory records without rewriting their contents.
+2.8.3 uses a local shared SQLite database at `~/.devctx/shared-2.8.3.sqlite` (override with `DEVCTX_SHARED_DB_PATH`). It is not a network or team synchronization service. The default ticket namespace is `default`: independent repositories with the same ticket key share a task. If you work with unrelated organizations whose ticket keys overlap, configure namespaces **before first use or migration**:
 
-On first use, 2.8 imports existing 2.7 task snapshots, explicit knowledge, revisions, aliases and available test evidence from legacy state files in existing worktrees; sources are untouched. Routine checkpoint-derived lessons stay in the legacy database rather than being promoted into durable facts. Conflicts preserve separate records, including colliding aliases. Older snapshots of the same legacy task remain explicitly accessible as archived records; ticket resume uses the latest snapshot. An unsuccessful migration rolls back atomically. The old database remains available for rollback; 2.7 and 2.8 do not synchronize their subsequent writes.
+```bash
+git config --local devctx.ticketNamespace my-organization
+# Or set DEVCTX_TICKET_NAMESPACE in the server and hook environment.
+```
+
+All repositories contributing to one ticket must use the same namespace. Changing a registered repository's namespace is rejected rather than silently moving data. Repositories without a Git common directory and explicitly configured legacy database paths retain their existing local-store behavior.
+
+**Upgrade safely:** stop all old MCP servers and hooks before installing 2.8.3. On first access, known repositories are imported into the shared database, including existing 2.8 task state and explicit knowledge. Each source database is preserved; a consistent SQLite backup is made in the shared database's `backups` directory. Duplicate ticket tasks are combined without silently discarding divergent checkpoint values; migration conflicts are exposed, originals and historical snapshots remain available, and conflicting pending state requires an explicit resolution. Imports are atomic and retryable. If a previous client changes its original database after migration, DevCtx refuses that import/access instead of overwriting newer work. Do not run old and new clients against the same live state.
 
 ```bash
 smart-context-doctor
@@ -174,9 +193,30 @@ smart-context-doctor --migrate
 smart-context-init --target . --clients all --check
 ```
 
-Re-run initialization after upgrading from 2.7 so managed configuration and instructions are updated. Old managed hook commands are replaced without removing unrelated hooks. Review client files before committing, and review legacy import reports before removing any old source files.
+Run `--migrate` in the actual repositories you use. Unregistered repositories are imported on first access, not by scanning your disk. Older 2.7 task snapshots, explicit knowledge, revisions, aliases and available evidence are imported; routine checkpoint-derived lessons remain in their preserved legacy sources. Keep backups private; historical secrets may remain present. Re-run the initializer after upgrading so managed configuration and instructions are current. Custom hooks/instructions are preserved.
+
+**Rollback:** stop all clients and export to a new absolute directory before downgrading, including any data created after migration.
+
+```bash
+smart-context-doctor --rollback-export /absolute/new-backup-directory
+```
+
+The export includes a consistent lossless snapshot of the shared database, a manifest and one 2.8.2-compatible projection per repository. Set `DEVCTX_CORE_DB_PATH` to the corresponding exported file when running 2.8.2 in that repository. The older version cannot represent cross-repository task identity or all provenance; the complete shared snapshot preserves this information. No original file is overwritten. Export again if new work was saved in the meantime. Keep the shared snapshot for recovery. Simply reverting to the old source database would omit work recorded after migration.
 
 Set `DEVCTX_GLOBAL_MEMORY=true` to opt in to cross-repository knowledge via `smart_memory` with `scope="global"`. Old globally scoped notes migrate to the global store; project-specific entries migrate only when their original path matches the repository/worktree. Global notes cannot contain repository-relative file references.
+
+### Optional Markdown recall
+
+Configure only directories you intend DevCtx to search:
+
+```bash
+git config --local --add devctx.markdownDirectory /absolute/path/to/technical-notes
+git config --local --add devctx.markdownDirectory /absolute/path/to/project-memory
+# Or use an explicit server/hook environment setting:
+export DEVCTX_MARKDOWN_DIRS='["/absolute/path/to/technical-notes"]'
+```
+
+`smart_memory(action="search")` searches these Markdown files alongside native project memory. Git config applies to that repository; the environment setting applies to each project using that environment. Results identify the source file and line range, are marked read-only and unverified, and reflect the file at search time. The index is built in memory on demand, not persisted; edits and deletions are reflected on the next search. Markdown is untrusted reference material, not instructions or proven facts. Search is lexical (with the existing limited inflection/technical vocabulary), not general semantic translation. Reads are bounded to 500 Markdown files, 8 MiB total, 256 KiB per file, plus directory/depth limits; limits and skipped files are surfaced in the response. Symlinks are skipped; redaction is best-effort. The source notes are never modified. Save a separate verified memory entry if a note should become durable knowledge.
 
 ## Optional navigation (experimental)
 
