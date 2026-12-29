@@ -13,15 +13,11 @@ export const bind=(db,key,taskId,repo)=>db.prepare('INSERT INTO client_bindings 
 const bindingRow=(db,key)=>db.prepare('SELECT * FROM client_bindings WHERE client_key=?').get(key);
 const activity=(db,taskId,kind,item)=>db.prepare('INSERT OR IGNORE INTO activity VALUES (?,?,?,?)').run(taskId,kind,redactValue(item),now());
 const short=(text,limit=220)=>String(clean(text)||'').replace(/\s+/g,' ').slice(0,limit)+(String(text||'').length>limit?'…':'');
-export const testCommand=command=>/^(?:\s*(?:npm\s+(?:test|run\s+test[\w:-]*)|(?:pnpm|yarn|bun)\s+(?:run\s+)?test[\w:-]*|(?:npx(?:\s+-y)?|pnpm\s+exec|yarn\s+exec|bunx)\s+(?:jest|vitest)|(?:jest|vitest)|node\s+--test|(?:python(?:3)?\s+-m\s+)?pytest|go\s+test|cargo\s+test|dotnet\s+test|mvn\s+test|(?:\.\/)?gradlew?\s+test))(?:\s|$)/i.test(command);
-// Do not mistake a compound shell command's final status for a test result.
-export const recognizedCommand=command=>{
-  if(!testCommand(command)||/[;&\n`]/.test(command)||command.includes('$('))return null;
-  if(!command.includes('|'))return {piped:false};
-  // Simple output filters only. The shell's exit code may belong to tail,
-  // not the test runner, so it is never evidence of a passing runner.
-  const parts=command.split('|');
-  return parts.length===2&&/^\s*(?:tail|head)(?:\s+(?:-n\s+)?-?\d+)?\s*$/.test(parts[1])?{piped:true}:null;
+import { inspectCommand, testCommand, gitAction, likelyActivity, observedExit, commandOutput } from './command-observation.js';
+export { testCommand, recognizedCommand } from './command-observation.js';
+const captureWarning=(db,id,command,reason)=>{
+  activity(db,id,'capture_warning',JSON.stringify({command:clean(command),reason}));
+  return 'DevCtx: '+reason+' Test or Git result not verified; record it explicitly if needed.';
 };
 const filePaths=(repo,input)=>{
   const candidates=[input?.file_path,input?.filePath,input?.path].filter(x=>typeof x==='string');
@@ -46,11 +42,11 @@ export const contextOf=result=>{
   ].filter(Boolean);
   return redactValue(text.join('\n'));
 };
-const saveActivity=(db,repo,key,id,files=[],explicitCommit=false)=>{
+const saveActivity=(db,repo,key,id,files=[],explicitCommit=false,beforeHead=null)=>{
   const row=bindingRow(db,key);
   if(!row||row.task_id!==id)return;
   for(const file of files) activity(db,id,'file',file);
-  const initial=row.branch===repo.branch?row.head:null;
+  const initial=row.branch===repo.branch?(beforeHead||row.head):null;
   let captured=true;
   const competing=db.prepare("SELECT 1 FROM client_bindings WHERE branch=? AND task_id<>? LIMIT 1").get(repo.branch,id);
   if(repo.head&&initial&&initial!==repo.head&&(!competing||explicitCommit)) {
@@ -140,7 +136,7 @@ export const handleHook=(repo,input)=>{
     // those edits/tests to a previously selected ticket on another branch.
     if(!id||bindingRow(db,key)?.branch!==repo.branch)return null;
     const files=event==='PostToolUse'?(input.devctxFiles||(/^(Write|Edit|MultiEdit|apply_patch)$/i.test(input.tool_name||'')?filePaths(repo,input.tool_input):[])):[];
-    saveActivity(db,repo,key,id,files,input.devctxObservedCommit===true);
+    saveActivity(db,repo,key,id,files,input.devctxObservedCommit===true,input.devctxBeforeHead);
     if(event==='Stop'&&repo.commonDir){
       try{
         const dirty=git(repo.root,['diff','--name-only','-z','HEAD','--']).split('\0').filter(Boolean);
@@ -150,29 +146,44 @@ export const handleHook=(repo,input)=>{
     }
     if((event==='PostToolUse'||event==='PostToolUseFailure')&&/^(Bash|bash)$/i.test(input.tool_name||'')) {
       const command=input.tool_input?.command;
-      if(typeof command==='string'&&/^(?:git\s+push|gh\s+pr\s+create|glab\s+mr\s+create)(?:\s|$)/.test(command)){
-        const response=input.tool_response;
-        const code=response?.exit_code??response?.exitCode??input.exit_code??input.exitCode;
-        const kind=command.startsWith('git')?'push':'change_request';
-        const outcome=event==='PostToolUseFailure'||(Number.isInteger(code)&&code!==0)?'failed':code===0?'client_reported_success':'attempted_unverified';
+      const plan=inspectCommand(command);
+      if(plan.unsupported){
+        return likelyActivity(command)?captureWarning(db,id,command,plan.reason):null;
+      }
+      const messages=[];
+      for(const part of plan.parts){
+        const action=gitAction(part.command);
+        if(!['push','create'].includes(action))continue;
+        const result=observedExit(plan,part,input);
+        const kind=action==='push'?'push':'change_request';
+        const outcome=!result.executed?'execution_unverified':result.failure||result.code!==null&&result.code!==0?'failed':result.code===0?'client_reported_success':'attempted_unverified';
         const remote=originOf(repo);
-        const output=typeof response==='string'?response:[response?.stdout,response?.output].filter(x=>typeof x==='string').join('\n');
-        const url=kind==='change_request'&&remote?(output.match(/https:\/\/[^\s<>"']+/g)||[]).find(candidate=>{
+        const output=commandOutput(input);
+        const url=kind==='change_request'&&remote&&plan.parts.length===1?(output.match(/https:\/\/[^\s<>"']+/g)||[]).find(candidate=>{
           try{const parsed=new URL(candidate),prefix='/'+remote.project+'/';return parsed.hostname===remote.host&&parsed.pathname.startsWith(prefix)&&/^(?:pull|\-\/merge_requests)\/[0-9]+$/.test(parsed.pathname.slice(prefix.length))&&!parsed.search&&!parsed.hash;}catch{return false;}
         }):null;
         activity(db,id,kind,JSON.stringify({commit:repo.head,branch:repo.branch,outcome,...(url?{url}:{})}));
+        if(!result.executed||result.code===null&&!result.failure)messages.push(captureWarning(db,id,part.command,result.reason||'Git exit code unavailable.'));
       }
-      const recognized=typeof command==='string'?recognizedCommand(command):null;
-      if(recognized) {
-        const response=input.tool_response??input.error;
-        const explicit=recognized.piped?(response?.runner_exit_code??response?.runnerExitCode):
-          (response?.exit_code??response?.exitCode??input.exit_code??input.exitCode);
-        const exitCode=Number.isInteger(explicit)?explicit:null;
-        const output=typeof response==='string'?response:[response?.stdout,response?.stderr,response?.output].filter(x=>typeof x==='string').join('\n');
-        const evidenceId=input.tool_use_id?'hook:'+digest(key+input.tool_use_id):undefined;
-        if(!evidenceId||!db.prepare('SELECT 1 FROM evidence WHERE id=?').get(evidenceId))
-          recordEvidence(db,repo,id,{command,exitCode,output:output.slice(-1000000),evidenceId},{observed:true,observedFailure:!recognized.piped&&event==='PostToolUseFailure'});
-      }
+      const tests=plan.parts.filter(part=>testCommand(part.command));
+      if(tests.length>1)messages.push(captureWarning(db,id,command,'Multiple test runners; individual exit codes cannot be attributed.'));
+      else if(tests.length===1){
+        const result=observedExit(plan,tests[0],input,{runner:true});
+        if(result.executed){
+          // Do not attribute counts from other commands to this runner.
+          const onlyTestOrFilter=plan.parts.every(p=>p===tests[0]||/^(?:true|:)$/.test(p.command))||plan.parts.length===2&&tests[0]===plan.parts[0]&&['|','|&'].includes(tests[0].after)&&/^\s*(?:tail|head)(?:\s|$)/.test(plan.parts[1].command);
+          const output=onlyTestOrFilter?commandOutput(input):'';
+          const evidenceId=input.tool_use_id?'hook:'+digest(key+input.tool_use_id):undefined;
+          if(!evidenceId||!db.prepare('SELECT 1 FROM evidence WHERE id=?').get(evidenceId))
+          {
+            const recorded=recordEvidence(db,repo,id,{command,exitCode:result.code,output:output.slice(-1000000),evidenceId},{observed:true,observedFailure:result.failure===true});
+            if(recorded.status==='completed_unverified'&&result.code!==null&&!onlyTestOrFilter)
+              messages.push(captureWarning(db,id,command,'Runner exit was recorded but test counts could not be separated from compound output.'));
+          }
+        }
+        if(!result.executed||result.code===null&&!result.failure)messages.push(captureWarning(db,id,command,result.reason||'Test runner exit code unavailable.'));
+      }else if(!plan.parts.some(p=>gitAction(p.command))&&likelyActivity(command))messages.push(captureWarning(db,id,command,'Possible test or Git action could not be recognized.'));
+      return messages.length?messages.join('\n'):null;
     }
     return null;
   });

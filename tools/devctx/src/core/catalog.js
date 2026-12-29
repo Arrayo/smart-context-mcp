@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { repository, digest, git } from './repository.js';
 import { inferredTicket, redactValue, requireSafeIdentity } from './text.js';
+import { mergeAssessment } from './completion.js';
 import { taskOperation } from './task.js';
 
 const directory=()=>path.resolve(process.env.DEVCTX_CATALOG_DIR||path.join(os.homedir(),'.devctx','catalog-2.8'));
@@ -126,8 +127,9 @@ export const overview=(base,{status,offset=0,limit=15,onlyRepository=false}={})=
     const previewFields=['nextStep','waitingFor'].filter(field=>typeof state[field]==='string'&&state[field].length>500);
     const preview=value=>typeof value==='string'&&value.length>500?value.slice(0,500)+'…':value;
     const result=taskOperation(actual||repo,{action:'start',taskId:row.id});
+    const facts=localFacts(repo,row.branch);
     return {...hint({repo,row}),status:state.status,nextStep:preview(state.nextStep),waitingFor:preview(state.waitingFor),...(previewFields.length?{previewFields}:{}),blockers:state.blockers?.length||0,questions:state.questions?.length||0,
-      facts:localFacts(repo,row.branch),lastTest:actual?result.recentEvidence?.[0]||null:result.recentEvidence?.[0]?{...result.recentEvidence[0],freshness:'worktree_unavailable'}:null};
+      facts,completion:mergeAssessment(repo,state,facts),lastTest:actual?result.recentEvidence?.[0]||null:result.recentEvidence?.[0]?{...result.recentEvidence[0],freshness:'worktree_unavailable'}:null};
   });
   return redactValue({success:true,tasks,total:selected.length,nextOffset:offset+limit<selected.length?offset+limit:null,unavailableRepositories:unavailable});
 };

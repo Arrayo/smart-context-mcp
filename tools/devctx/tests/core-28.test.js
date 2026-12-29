@@ -258,8 +258,10 @@ test('hook restores ticket, warns only for relevant file, tracks edit/commit/tes
   fs.appendFileSync(path.join(other,'timer.js'),'\n// changed after test\n');
   const stale=handleHook(repository(other),{session_id:'window-b',hook_event_name:'UserPromptSubmit',prompt:'Continue FRONT-1550'});
   assert.match(stale,/passed.*stale; not current verification/);
-  assert.equal(event('PostToolUse',{tool_name:'Bash',tool_use_id:'compound',tool_input:{command:'npm test && git status'},tool_response:{exit_code:0}}),null);
-  assert.equal(task(repository(f.root),{action:'get',taskId:saved.taskId}).evidenceTotal,1);
+  assert.match(event('PostToolUse',{tool_name:'Bash',tool_use_id:'compound',tool_input:{command:'npm test && git status'},tool_response:{exit_code:0}}),/exit code/);
+  const compound=task(repository(f.root),{action:'get',taskId:saved.taskId});
+  assert.equal(compound.evidenceTotal,2);
+  assert.equal(compound.recentEvidence[0].status,'completed_unverified');
 });
 test('hook does not assign another ticket’s commit to previously bound ticket',async t=>{
   const f=fixture(t);const {handleHook}=await import('../src/core/hooks.js');

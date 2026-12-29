@@ -3,6 +3,7 @@ import path from 'node:path';
 import { repository, safeRelative } from './repository.js';
 import { registerRepo, sessionFor, setSession, findTasks, worktreeFor, overview } from './catalog.js';
 import { keyFor, handleHook, bind, contextOf, recognizedCommand } from './hooks.js';
+import { inspectCommand, gitAction, likelyActivity } from './command-observation.js';
 import { openStore } from './database.js';
 import { applyTaskOperation } from './task.js';
 import { inferredTickets, branchTicket } from './text.js';
@@ -21,17 +22,21 @@ const gitCPattern=new RegExp('^\\s*git\\s+-C\\s+('+token+')\\s+([\\s\\S]+)$');
 const commandLocation=(cwd,input)=>{
   let command=input?.command;
   if(typeof command!=='string')return null;
-  let root=cwd;
-  const match=command.match(cdPattern)||command.match(gitCPattern);
-  if(match){
-    const target=literal(match[1]);if(!target)return null;
+  let root=cwd,conditionalDirectory=false;
+  const cd=command.match(cdPattern),gitC=command.match(gitCPattern);
+  if(cd||gitC){
+    const match=cd||gitC,target=literal(match[1]);if(!target)return null;
     root=path.resolve(cwd,target);
-    command=(/^\s*git/.test(command)?'git ':'')+match[2];
+    command=(gitC?'git ':'')+match[2];
+    conditionalDirectory=!!cd;
   }
-  // An unparsed directory switch or multiple shell commands cannot be
-  // attributed to one working tree. A simple test pipe is handled separately.
-  if(/(?:^|[;&|\n])\s*(?:cd|pushd|popd)\b/.test(command)||/[;&\n`]/.test(command)||command.includes('$('))return null;
-  return {root,command};
+  const plan=inspectCommand(command);
+  // A directory switch in a compound command is only attributable if
+  // all stages stay in that directory and a failed cd cannot be hidden.
+  if(plan.unsupported||gitC&&plan.parts.length!==1||
+    cd&&plan.parts.some(p=>[';','||','\n'].includes(p.after))||
+    plan.parts.some(p=>/^git\s+-C\b/.test(p.command)))return null;
+  return {root,command,plan,conditionalDirectory};
 };
 const filesOf=(input,command)=>{
   const tool=input.tool_input||{};
@@ -118,6 +123,7 @@ export const dispatchHook=input=>{
         task.ticket||task.branch,task.status,task.repository,task.facts.commit?.slice(0,12)||'HEAD unavailable',
         task.nextStep&&'Next: '+task.nextStep.slice(0,220),task.waitingFor&&'Waiting: '+task.waitingFor.slice(0,160),
         task.lastTest&&'Test: '+task.lastTest.status+' / '+task.lastTest.freshness,
+        task.completion?.state==='candidate'&&'Local merge candidate (review before completing)',
       ].filter(Boolean).join(' — ')),...(board.nextOffset!==null?['More tickets: use smart_task overview.']:[]),...(board.unavailableRepositories?['Some repositories unavailable.']:[])].join('\n');
     }
     const tickets=inferredTickets(prompt);
@@ -168,16 +174,26 @@ export const dispatchHook=input=>{
   }
   const bash=/^Bash$/i.test(input.tool_name||'');
   const location=bash?commandLocation(input.cwd,input.tool_input):{root:input.cwd};
-  if(!location)return null;
-  if(bash&&/^\s*git\s+(?:switch|checkout)\b/.test(location.command)&&event==='PostToolUse'){
+  const post=event==='PostToolUse'||event==='PostToolUseFailure';
+  const unrecorded=reason=>post&&bash&&likelyActivity(input.tool_input?.command)?'DevCtx: '+reason+'; possible test or Git action not recorded.':null;
+  if(location?.conditionalDirectory&&post){const response=input.tool_response??input.error;if((response?.exit_code??response?.exitCode??input.exit_code??input.exitCode)!==0)return unrecorded('Directory change or subsequent command failed');}
+  if(!location)return unrecorded('Command directory or shell semantics are ambiguous');
+  if(bash&&location.plan.parts.some(p=>['switch','checkout'].includes(gitAction(p.command)))&&event==='PostToolUse'){
     const repo=repoAt(location.root),ticket=branchTicket(repo?.branch);
-    if(repo&&ticket&&(!state||repo.branch!==state.branch||repo.commonDir!==state.commonDir))return select(repo,input,key,ticket,null,true);
-    if(repo&&state?.commonDir===repo.commonDir&&repo.branch!==state.branch)setSession(key,{paused:true});
-    return null;
+    const warning=location.plan.parts.length>1?unrecorded('Branch change in compound command requires separate verification'):null;
+    let context=null;
+    if(repo&&ticket&&(!state||repo.branch!==state.branch||repo.commonDir!==state.commonDir))context=select(repo,input,key,ticket,null,true);
+    else if(repo&&state?.commonDir===repo.commonDir&&repo.branch!==state.branch)setSession(key,{paused:true});
+    return [context,warning].filter(Boolean).join('\n')||null;
   }
-  const files=filesOf(input,location.command);
-  if(bash&&!files.length&&!recognizedCommand(location.command)&&!/^\s*(?:git\s+(?:commit|push)|(?:gh\s+pr|glab\s+mr)\s+create)\b/.test(location.command))return null;
-  const groups=files.length?groupFiles(location.root,files):bash?[{repo:repoAt(location.root),files:[]}]:[];
+  const files=bash?[...new Set(location.plan.parts.flatMap(p=>filesOf(input,p.command)))]:filesOf(input);
+  const known=bash&&(recognizedCommand(location.command)||location.plan.parts.some(p=>gitAction(p.command))||likelyActivity(location.command));
+  const commandRepo=bash?repoAt(location.root):null;
+  // Even an opaque script can create commits. Observe HEAD on an already
+  // bound branch, but never create a task merely for an arbitrary command.
+  const bound=bash&&commandRepo&&state?.taskId&&state.commonDir===commandRepo.commonDir&&state.branch===commandRepo.branch;
+  if(bash&&!files.length&&!known&&!bound)return null;
+  const groups=files.length?groupFiles(location.root,files):bash?[{repo:commandRepo,files:[]}]:[];
   const messages=[];
   for(const {repo,files:relative} of groups){
     if(!repo)continue;
@@ -198,15 +214,19 @@ export const dispatchHook=input=>{
     }
     // Warn even with no task binding. For capture, don't write to an older
     // window binding when the current selected ticket is incompatible.
-    if(bash&&/^\s*git\s+commit\b/.test(location.command)&&event==='PreToolUse'&&compatible){
-      const before=currentBinding(repo,key);
-      if(before&&before.boundBranch===repo.branch&&(!ticket||before.ticket===ticket))openStore(repo,'project',db=>db.prepare('UPDATE client_bindings SET head=? WHERE client_key=? AND task_id=?').run(repo.head,key,before.id));
+    if(bash&&event==='PreToolUse'&&compatible&&input.tool_use_id){
+      const before=currentBinding(repo,key),selected=sessionFor(key);
+      if(before&&before.boundBranch===repo.branch&&(!ticket||before.ticket===ticket)&&selected?.taskId===before.id)
+        setSession(key,{...selected,pendingCommand:{id:input.tool_use_id,root:repo.root,branch:repo.branch,head:repo.head,taskId:before.id}});
     }
     const binding=event==='PreToolUse'?null:currentBinding(repo,key);
-    if(event!=='PreToolUse'&&(!compatible||groups.length!==1||!binding||(ticket&&binding.ticket!==ticket)))continue;
-    const routed={...input,devctxObservedCommit:bash&&event==='PostToolUse'&&/^\s*git\s+commit\b/.test(location.command),devctxFiles:relative,tool_input:{...input.tool_input,...(bash?{command:location.command}:{})}};
+    if(event!=='PreToolUse'&&(!compatible||groups.length!==1||!binding||(ticket&&binding.ticket!==ticket))){const warning=unrecorded('No unambiguous active task in command repository');if(warning)messages.push(warning);continue;}
+    const before=state?.pendingCommand;
+    const matched=bash&&post&&input.tool_use_id&&before?.id===input.tool_use_id&&before.root===repo.root&&before.branch===repo.branch&&before.taskId===binding?.id;
+    const routed={...input,devctxBeforeHead:matched?before.head:null,devctxObservedCommit:!!matched&&location.plan.parts.some(p=>gitAction(p.command)==='commit'),devctxConditionalDirectory:location.conditionalDirectory,devctxFiles:relative,tool_input:{...input.tool_input,...(bash?{command:location.command}:{})}};
     const context=handleHook(repo,routed);
     if(context)messages.push(context);
   }
+  if(!groups.some(g=>g.repo))return unrecorded('No Git repository for command');
   return messages.length?messages.join('\n'):null;
 };

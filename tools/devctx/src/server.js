@@ -8,13 +8,14 @@ import { openStore } from './core/database.js';
 import { listEvidence } from './core/verification.js';
 import { taskSchema, memorySchema, reviewSchema, validateAction } from './core/schema.js';
 import { redactValue } from './core/text.js';
-import { registerRepo, resolveTaskRepo, overview, localFacts, explicitRepo } from './core/catalog.js';
+import { registerRepo, resolveTaskRepo, overview, localFacts, explicitRepo, taskRows } from './core/catalog.js';
+import { mergeAssessment } from './core/completion.js';
 import { taskRemoteFacts } from './core/remote.js';
 
 const require=createRequire(import.meta.url);
 export const {version}=require('../package.json');
 export const instructions=`DevCtx is durable technical memory, not a coding tool. Use native search, edit and test tools.
-For substantial work, use the injected ticket context, or smart_task start with a ticket or goal; smart_task overview returns open work across known repositories. If editing a different repository/worktree, pass its absolute path as repository when starting, saving memory, recording external tests, or reviewing. Never guess a ticket from a directory. Retain taskId and revision. Save meaningful progress and the actual next step, use update.append for additive lists; replacement reports removed items. Close resolved questions with questions:[], clear nextStep before completing, close when done. Do not call for trivial questions.
+For substantial work, use the injected ticket context, or smart_task start with a ticket or goal; smart_task overview returns open work across known repositories. If editing a different repository/worktree, pass its absolute path as repository when starting, saving memory, recording external tests, or reviewing. Never guess a ticket from a directory. Retain taskId and revision. Save meaningful progress and the actual next step, use update.append for additive lists; replacement reports removed items. Close resolved questions with questions:[], clear nextStep before completing. Close saves a session checkpoint; set update.status=completed to finish the ticket. Merge candidates are advisory, not automatic completion. Do not call for trivial questions.
 Use smart_memory search with relevant words, files or symbols. At checkpoint, update.lessons can atomically save explicit reusable knowledge with the task. Save durable decisions, working solutions and failed attempts with evidence and a stable key; use expectedRevision to improve or invalidate. Never save routine task status as knowledge. Failed or invalidated entries mean avoid; possible contradictions and changed files require review. Global scope is opt-in.
 Claude hooks observe supported native tests and Git activity; when evidence was not captured, use smart_task record_test with command, exit code, output and/or counts (must agree) and commit when known. External reports are declared, not independently verified. smart_review summarizes Git changes and can attach historical evidence. No automatic claims of test coverage.`;
 export const asTextResult = result => ({
@@ -38,7 +39,12 @@ export const createDevctxServer=()=>{
       const result=overview(selector?explicitRepo(selector):base,{...options,onlyRepository:!!selector});
       // Limit simultaneous remote requests and don't query remotes from hooks.
       for(let i=0;i<result.tasks.length;i+=4)await Promise.all(result.tasks.slice(i,i+4).map(async task=>{
-        task.remote=await taskRemoteFacts(repository(task.repository),task.facts,task.taskId);
+        const repo=repository(task.repository);
+        task.remote=await taskRemoteFacts(repo,task.facts,task.taskId);
+        if(task.remote?.state==='checked'&&task.remote.sameCommit){
+          const row=taskRows(repo,{taskId:task.taskId})[0];
+          if(row)task.completion=mergeAssessment(repo,JSON.parse(row.state),task.facts,task.remote);
+        }
       }));
       return result;
     }
@@ -46,8 +52,10 @@ export const createDevctxServer=()=>{
     const result=taskOperation(repo,operation);
     if(!result.success)return result;
     const facts=['start','get'].includes(args.action)&&result.task?localFacts(repo,result.task.branch):null;
+    const remote=facts?await taskRemoteFacts(repo,facts,result.task.taskId):null;
+    const row=facts?taskRows(repo,{taskId:result.task.taskId})[0]:null;
     return {...result,repository:repo.root,...(repo.catalogWarning?{warning:repo.catalogWarning}:{}),
-      ...(facts?{facts,remote:await taskRemoteFacts(repo,facts,result.task.taskId),
+      ...(facts?{facts,remote,...(row?{completion:mergeAssessment(repo,JSON.parse(row.state),facts,remote)}:{}),
         ...(!facts.worktree?{recentEvidence:result.recentEvidence?.map(e=>({...e,freshness:'worktree_unavailable'})),warning:'Task branch is not checked out; current evidence cannot be verified.'}:{})}: {})};
   }));
   server.registerTool('smart_memory',{

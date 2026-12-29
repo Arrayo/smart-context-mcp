@@ -151,7 +151,7 @@ export const applyTaskOperation=(db,repo,args,snapshot)=>{
   state.gitAtCheckpoint=snapshot||capture(repo);
   db.prepare('UPDATE tasks SET goal=?,state=?,revision=revision+1,updated=? WHERE id=?').run(state.goal||row.goal,json(state),now(),row.id);
   const knowledgeChanges=(args.update?.lessons||[]).map(lesson=>applyMemoryOperation(db,repo,{...lesson,action:'save'},'project'));
-  return {...taskResponse(db,repo,get(db,row.id),false),persisted:true,...(listChanges.length?{listChanges}:{}),...(knowledgeChanges.length?{knowledgeChanges}:{}),...(action==='close'?{closedSession:true}:{})};
+  return {...taskResponse(db,repo,get(db,row.id),false),persisted:true,...(listChanges.length?{listChanges}:{}),...(knowledgeChanges.length?{knowledgeChanges}:{}),...(action==='close'?{closedSession:true,taskCompleted:state.status==='completed',completionNote:state.status==='completed'?'Session closed; ticket marked completed.':'Session checkpoint saved; ticket is not completed. Set update.status to completed only when all work is resolved.'}:{})};
 };
 export const taskOperation=(repo,args)=>{
   // Git inspection is I/O and does not depend on the SQLite snapshot. Do it
