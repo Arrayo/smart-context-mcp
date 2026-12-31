@@ -6,6 +6,7 @@ import { scopedDatabase, identity, namespace } from './shared-scope.js';
 import { importTaskRow } from './memberships.js';
 import { redactValue } from './text.js';
 import { digest } from './repository.js';
+import { sqliteRows } from '../utils/sqlite-rows.js';
 
 export const SHARED_FORMAT='devctx-shared-1';
 const legacyTables=['meta','tasks','memory','aliases','revisions','evidence','activity','client_bindings','imports'];
@@ -15,7 +16,7 @@ const fingerprint=db=>{
   const hash=createHash('sha256');
   for(const name of legacyTables){
     hash.update(name+'\0');
-    if(tableExists(db,name))for(const row of db.prepare('SELECT * FROM '+name+' ORDER BY rowid').iterate())hash.update(JSON.stringify(row)+'\n');
+    if(tableExists(db,name))for(const row of sqliteRows(db,'SELECT * FROM '+name+' ORDER BY rowid'))hash.update(JSON.stringify(row)+'\n');
   }
   return hash.digest('hex');
 };
@@ -25,6 +26,29 @@ const validateLegacy=db=>{
     legacyTables.some(t=>!tableExists(db,t)))throw new Error('Unsupported 2.8 project database; original preserved. Inspect with smart-context-doctor.');
   if(db.prepare('PRAGMA quick_check').all().some(r=>Object.values(r)[0]!=='ok')||db.prepare('PRAGMA foreign_key_check').all().length)
     throw new Error('Legacy database failed integrity checks; original preserved.');
+};
+// WAL/SHM creation, checkpointing and file mtimes are physical details,
+// not evidence of an edit. Verify a consistent logical snapshot and check
+// for concurrent commits using the same read connection. Cache only the
+// stamp observed before the snapshot; a later physical change triggers
+// another verification instead of hiding a possible later writer.
+const verifyLegacy=(file,expected,message)=>{
+  const identity=()=>{const stat=fs.lstatSync(file,{bigint:true});if(!stat.isFile())throw new Error('Legacy database must be a regular file.');return String(stat.dev)+':'+String(stat.ino);};
+  const original=identity();
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{
+    db.exec('PRAGMA busy_timeout=1000');
+    const before=db.prepare('PRAGMA data_version').get().data_version;
+    const observed=stamp(file);
+    db.exec('BEGIN');
+    validateLegacy(db);
+    if(fingerprint(db)!==expected)throw new Error(message);
+    db.exec('COMMIT');
+    if(db.prepare('PRAGMA data_version').get().data_version!==before)
+      throw new Error('Legacy database committed a concurrent change; stop older clients and retry. Both databases preserved.');
+    if(identity()!==original)throw new Error('Legacy database file replaced during verification; original data preserved.');
+    return observed;
+  }finally{db.close();}
 };
 const secureFile=file=>{
   fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
@@ -91,15 +115,9 @@ export const migrateProject=(db,repo)=>{
   const currentStamp=stamp(file);
   if(registration.legacy_fingerprint){
     if(registration.legacy_stamp!==currentStamp){
-      const old=new DatabaseSync(file,{readOnly:true});
-      try{
-        old.exec('PRAGMA busy_timeout=1000; BEGIN;');
-        validateLegacy(old);
-        if(fingerprint(old)!==registration.legacy_fingerprint)
-          throw new Error('Legacy database changed after migration. Stop old DevCtx clients and export/reconcile before continuing; both databases preserved.');
-        if(stamp(file)!==currentStamp)throw new Error('Legacy state changed during reconciliation; stop older clients and retry.');
-        raw.prepare('UPDATE repository_registry SET legacy_stamp=? WHERE id=?').run(currentStamp,key);
-      }finally{old.close();}
+      const observed=verifyLegacy(file,registration.legacy_fingerprint,
+        'Legacy database changed after migration. Stop old DevCtx clients and export/reconcile before continuing; both databases preserved.');
+      raw.prepare('UPDATE repository_registry SET legacy_stamp=? WHERE id=?').run(observed,key);
     }
     return;
   }
@@ -141,13 +159,7 @@ export const migrateProject=(db,repo)=>{
     }
     for(const row of rows(old,'imports'))insert(db,'imports',['source','imported_at','details'],[row.source,row.imported_at,row.details],true);
     const signature=fingerprint(old);
-    const verifiedStamp=stamp(file);
-    const original=new DatabaseSync(file,{readOnly:true});
-    try{
-      original.exec('PRAGMA busy_timeout=1000; BEGIN;');
-      if(fingerprint(original)!==signature)throw new Error('Legacy database changed during migration; stop old clients and retry. Backup preserved.');
-    }finally{original.close();}
-    if(stamp(file)!==verifiedStamp)throw new Error('Legacy database changed during migration; retry after stopping older clients.');
+    const verifiedStamp=verifyLegacy(file,signature,'Legacy database changed during migration; stop old clients and retry. Backup preserved.');
     raw.prepare('UPDATE repository_registry SET backup=?,legacy_fingerprint=?,legacy_stamp=? WHERE id=?').run(backup,signature,verifiedStamp,key);
   }finally{old.close();}
 };

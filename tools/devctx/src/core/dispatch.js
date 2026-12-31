@@ -86,7 +86,7 @@ const select=(repo,input,key,ticket,taskId,create)=>{
   const result=openStore(repo,'project',db=>{
     if(!create&&!taskId)return null;
     const previous=db.prepare('SELECT * FROM client_bindings WHERE client_key=?').get(key);
-    let result=applyTaskOperation(db,repo,{action:'start',...(taskId?{taskId}:{ticket,goal:'Work on '+ticket})});
+    let result=applyTaskOperation(db,repo,{action:'start',explicitRepository:true,...(taskId?{taskId}:{ticket,goal:'Work on '+ticket})});
     if(!result.success)return null;
     if(!db.shared&&result.task.branch&&result.task.branch!==repo.branch){
       if(branchTicket(repo.branch)!==result.task.ticket)return null;
@@ -149,7 +149,7 @@ export const dispatchHook=input=>{
           const stored=JSON.parse(row.state);setSession(key,{ticket,paused:true});
           return ['DevCtx task '+ticket+' ('+stored.status+')',stored.nextStep&&'Next: '+stored.nextStep,stored.waitingFor&&'Waiting for: '+stored.waitingFor,'Recorded repositories unavailable; automatic attribution paused.','Task ID: '+row.id].filter(Boolean).join('\n');
         }
-        const actual=(base&&branchTicket(base.branch)===ticket&&(base.commonDir===repo.commonDir||sharedMode(base)&&namespace(base)===namespace(repo))?base:worktreeFor(repo,row.branch));
+        const actual=(base&&branchTicket(base.branch)===ticket&&(base.commonDir===repo.commonDir||sharedMode(base)&&namespace(base)===namespace(repo))?base:(row.branch||!sharedMode(repo)?worktreeFor(repo,row.branch):null));
         if(actual)return select(actual,input,key,ticket,row.id,false);
         setSession(key,{ticket,paused:true});
         const result=openStore(repo,'project',db=>storedTaskPreview(db,repo,row.id,row.branch));
@@ -180,6 +180,7 @@ export const dispatchHook=input=>{
   if(event==='PostToolUse'&&/smart_task$/.test(input.tool_name||'')){
     const value=responseOf(input),action=input.tool_input?.action;
     if(!value?.success||!value.task?.taskId||!(action==='start'||typeof value.resumed==='boolean'))return null;
+    if(value.bindingRequired){setSession(key,{ticket:value.task.ticket,paused:true});return null;}
     const repo=value.repository?repoAt(value.repository):base;
     if(repo&&(!value.repository||repo.root===value.repository))
       select(repo,input,key,value.task.ticket,value.task.taskId,false);

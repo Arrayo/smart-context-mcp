@@ -228,6 +228,7 @@ export const resolveTaskRepo=(base,args)=>{
 // refs, not a claim about a remote MR or pipeline.
 export const localFacts=(repo,branch=repo.branch)=>{
   if(!repo.commonDir)return {available:false};
+  if(!branch)return {available:false,branch:null,commit:null,worktree:null,remoteVerification:'unknown_branch',reason:'Task branch is not established.'};
   const actual=worktreeFor(repo,branch);
   let commit=null,upstream=null,trackingCommit=null,ahead=null,behind=null;
   try{

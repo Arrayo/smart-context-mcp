@@ -3,7 +3,7 @@ import { openStore, json, parse, now } from './database.js';
 import { clean, words, normalizedKey, inferredTicket, inferredTickets, branchTicket, branchTickets, safeRequest, redactValue, reportRedaction, requireSafeIdentity } from './text.js';
 import { safeRelative, git } from './repository.js';
 import { applyMemoryOperation, contextWarnings } from './memory.js';
-import { canonicalTaskId, attachMember, memberView, localMember, projectState, updateMember, mayAttach, historicalSources, repositoryMembers } from './memberships.js';
+import { canonicalTaskId, attachMember, memberView, localMember, projectState, updateMember, mayAttach, historicalSources, repositoryMembers, legacyBranchlessMember } from './memberships.js';
 import { identity } from './shared-scope.js';
 import { listEvidence, recordEvidence } from './verification.js';
 
@@ -89,8 +89,12 @@ const resumeContext=(db,repo,task)=>{
   if(previewed.length)context.previewFields=previewed;
   return Object.keys(context).length?context:undefined;
 };
+const gitBindingWarning='Task has no known branch; metadata saved without attaching a worktree.';
 const taskResponse=(db,repo,row,full=false,resuming=false)=>{
   const task=projectState(db,repo,row,view(row));
+  const currentMember=!db.shared||(!legacyBranchlessMember(db,repo,row.id)||!!repo.branch)&&!!localMember(db,repo,row.id);
+  const knownCheckout=!repo.checkoutUnverified&&currentMember&&task.branch===repo.branch;
+  const git=knownCheckout?(full?capture(repo):{branch:repo.branch,commit:repo.head}):{branch:task.branch,commit:null,changedFiles:[],gitAvailable:false,warning:'Task branch/worktree not established; no current Git facts attributed.'};
   const evidence=listEvidence(db,repo,{taskId:row.id,limit:full?3:1,repositoryOnly:!full});
   const memberships=db.shared?memberView(db,row.id):undefined;
   const totalEvidence=db.shared?db.prepare('SELECT count(*) AS total FROM evidence WHERE task_id=?').get(row.id).total:evidence.total;
@@ -98,13 +102,13 @@ const taskResponse=(db,repo,row,full=false,resuming=false)=>{
     const preview=value=>typeof value==='string'&&value.length>500?value.slice(0,500)+'…':value;
     const clipped=['nextStep','waitingFor'].filter(field=>typeof task[field]==='string'&&task[field].length>500);
     return {success:true,task:{...brief(row),branch:task.branch,nextStep:preview(task.nextStep),waitingFor:preview(task.waitingFor),questionCount:task.questions?.length||0,blockerCount:task.blockers?.length||0,...(task.migrationConflicts?.length?{migrationConflictCount:task.migrationConflicts.length}:{})},
-      branch:repo.branch,commit:repo.head,recentEvidence:evidence.evidence.map(e=>({id:e.id,command:preview(e.command),status:e.status,verification:e.verification,freshness:e.freshness,counts:e.counts,exitCode:e.exitCode,...(e.repository?{repository:e.repository,worktree:e.worktree,branch:e.branch}:{})})),
+      branch:repo.branch,commit:git.commit,...(!knownCheckout?{gitAvailable:false,gitWarning:git.warning}:{}),recentEvidence:evidence.evidence.map(e=>({id:e.id,command:preview(e.command),status:e.status,verification:e.verification,freshness:e.freshness,counts:e.counts,exitCode:e.exitCode,...(e.repository?{repository:e.repository,worktree:e.worktree,branch:e.branch}:{})})),
       evidenceTotal:totalEvidence,...(db.shared?{repositories:memberships,repositoryEvidenceTotal:evidence.total}:{}),detailAvailable:true,...(resuming?{resumeContext:resumeContext(db,repo,task)}:{}),...(clipped.length?{previewFields:clipped}:{}),
       ...(evidence.evidence.some(e=>e.command?.length>500)?{evidenceCommandPreview:true}:{})};
   }
   const activity=db.prepare('SELECT '+(db.shared?'kind,item,recorded,repository_id AS repositoryId,worktree,branch':'kind,item,recorded')+' FROM activity WHERE task_id=? ORDER BY recorded DESC,item LIMIT 30').all(row.id);
   const activityTotal=db.prepare('SELECT count(*) AS total FROM activity WHERE task_id=?').get(row.id).total;
-  return {success:true,task,git:capture(repo),activity,activityTotal,activityTruncated:activityTotal>activity.length,recentEvidence:evidence.evidence,evidenceTotal:evidence.total,
+  return {success:true,task,git,activity,activityTotal,activityTruncated:activityTotal>activity.length,recentEvidence:evidence.evidence,evidenceTotal:evidence.total,
     ...(db.shared?{repositories:memberships,migrationHistory:historicalSources(db,row.id)}:{})};
 };
 // Resume an unavailable checkout for display only. Do not bind a different
@@ -112,7 +116,7 @@ const taskResponse=(db,repo,row,full=false,resuming=false)=>{
 export const storedTaskPreview=(db,repo,id,branch)=>{
   const row=get(db,canonicalTaskId(db,repo,id));
   if(!row)return {success:false,error:'Task ID not found.'};
-  return {...taskResponse(db,{...repo,branch},row,false,true),resumed:true};
+  return {...taskResponse(db,{...repo,branch,checkoutUnverified:true},row,false,true),resumed:true};
 };
 export const applyTaskOperation=(db,repo,args,snapshot)=>{
   args=safeRequest(args);
@@ -130,7 +134,15 @@ export const applyTaskOperation=(db,repo,args,snapshot)=>{
     const matches=exactTask(db,repo,args);
     if(matches.length>1) return {success:false,error:'Multiple tasks match. Choose taskId explicitly.',candidates:matches.map(brief)};
     if(matches.length===1&&!args.newTask){
-      mayAttach(db,repo,matches[0]);
+      const row=matches[0];
+      // A prompt naming an imported branchless task is not evidence that
+      // its historical work belonged to the launcher's current branch.
+      if(db.shared&&legacyBranchlessMember(db,repo,row.id)&&!localMember(db,repo,row.id)&&
+        !args.explicitRepository&&!(args.branch&&args.branch===repo.branch)&&(!row.ticket||branchTicket(repo.branch)!==row.ticket)){
+        return {...taskResponse(db,{...repo,branch:null},row,false,true),resumed:true,bindingRequired:true,
+          warning:'Task has no known branch. Specify the actual repository/worktree when starting work; no branch was attached.'};
+      }
+      mayAttach(db,repo,row);
       attachMember(db,repo,matches[0].id,{branch:args.branch||repo.branch,initialCommit:args.branch&&args.branch!==repo.branch?null:repo.head});
       return {...taskResponse(db,repo,matches[0],false,true),resumed:true};
     }
@@ -170,8 +182,12 @@ export const applyTaskOperation=(db,repo,args,snapshot)=>{
     return {success:true,taskId,evidence:recordEvidence(db,repo,taskId,args.test)};
   }
   check(row,expectedRevision);
-  if(db.shared&&!localMember(db,repo,row.id))throw new Error('Start the task in this repository/branch before saving.');
-  let state=projectState(db,repo,row,stateOf(row));
+  const unknownBranch=!!(db.shared&&legacyBranchlessMember(db,repo,row.id)&&(!repo.branch||!localMember(db,repo,row.id)));
+  if(db.shared&&!localMember(db,repo,row.id)&&!unknownBranch)throw new Error('Start the task in this repository/branch before saving.');
+  if(unknownBranch&&['save','close'].includes(action)&&['files','symbols','lessons'].some(key=>args.update?.[key]!==undefined||args.update?.append?.[key]!==undefined))
+    throw new Error('Legacy task has no known branch; start it in the actual worktree before saving files, symbols or lessons. Task metadata can be saved without binding a branch.');
+  const checkpointRepo=unknownBranch?{...repo,branch:null}:repo;
+  let state=projectState(db,checkpointRepo,row,stateOf(row));
   const listChanges=[];
   if(action==='save') state=applyUpdate(repo,state,args.update||{},listChanges);
   else if(action==='close') state=applyUpdate(repo,state,args.update||{},listChanges);
@@ -180,11 +196,14 @@ export const applyTaskOperation=(db,repo,args,snapshot)=>{
     state={...state,status:'archived'};
   } else throw new Error('Unsupported task action.');
   validateCompletion(state);
-  state.gitAtCheckpoint=snapshot||capture(repo);
-  const persistedState=updateMember(db,repo,row.id,state);
+  if(!unknownBranch)state.gitAtCheckpoint=snapshot||capture(repo);
+  // A metadata-only edit cannot add a worktree or capture a different
+  // branch's files. Leave the unknown membership's checkpoint untouched.
+  const {files:_files,symbols:_symbols,initialCommit:_initialCommit,gitAtCheckpoint:_git,branch:_branch,worktrees:_worktrees,...taskMetadata}=state;
+  const persistedState=unknownBranch?taskMetadata:updateMember(db,checkpointRepo,row.id,state);
   db.prepare('UPDATE tasks SET goal=?,state=?,revision=revision+1,updated=? WHERE id=?').run(state.goal||row.goal,json(persistedState),now(),row.id);
   const knowledgeChanges=(args.update?.lessons||[]).map(lesson=>applyMemoryOperation(db,repo,{...lesson,action:'save'},'project'));
-  return {...taskResponse(db,repo,get(db,row.id),false),persisted:true,...(listChanges.length?{listChanges}:{}),...(knowledgeChanges.length?{knowledgeChanges}:{}),...(action==='close'?{closedSession:true,taskCompleted:state.status==='completed',completionNote:state.status==='completed'?'Session closed; ticket marked completed.':'Session checkpoint saved; ticket is not completed. Set update.status to completed only when all work is resolved.'}:{})};
+  return {...taskResponse(db,repo,get(db,row.id),false),persisted:true,...(unknownBranch?{bindingRequired:true,warning:gitBindingWarning}:{}),...(listChanges.length?{listChanges}:{}),...(knowledgeChanges.length?{knowledgeChanges}:{}),...(action==='close'?{closedSession:true,taskCompleted:state.status==='completed',completionNote:state.status==='completed'?'Session closed; ticket marked completed.':'Session checkpoint saved; ticket is not completed. Set update.status to completed only when all work is resolved.'}:{})};
 };
 export const taskOperation=(repo,args)=>{
   // Git inspection is I/O and does not depend on the SQLite snapshot. Do it

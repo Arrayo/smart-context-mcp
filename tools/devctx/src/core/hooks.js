@@ -93,6 +93,7 @@ export const handleHook=(repo,input)=>{
         result=applyTaskOperation(db,repo,{action:'start',taskId:existing});
       } else if(namedBranch) result=applyTaskOperation(db,repo,{action:'start',goal:'Work on branch '+repo.branch});
       if(!result?.success)return result?.candidates?.length?'DevCtx: multiple matching tasks; choose a task ID.':null;
+      if(result.bindingRequired){db.prepare('DELETE FROM client_bindings WHERE client_key=?').run(key);return contextOf(result)+'\n'+result.warning;}
       if(existing===result.task.taskId&&!branchChanged)saveActivity(db,repo,key,existing);
       bind(db,key,result.task.taskId,repo);
       return contextOf(result);
@@ -123,7 +124,7 @@ export const handleHook=(repo,input)=>{
         if(Array.isArray(value))value=JSON.parse(value.find(item=>item.type==='text')?.text||'null');
         if(value?.content)value=JSON.parse(value.content.find(item=>item.type==='text')?.text||'null');
       }catch{value=null;}
-      const candidate=value?.success&&value.task?.taskId;
+      const candidate=value?.success&&!value.bindingRequired&&value.task?.taskId;
       const action=input.tool_input?.action;
       const selection=action==='start'||typeof value?.resumed==='boolean';
       const checkpoint=action==='save'||action==='close'||value?.persisted===true;

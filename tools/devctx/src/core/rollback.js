@@ -4,12 +4,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { scopedDatabase } from './shared-scope.js';
 import { assertSharedFormat } from './shared-store.js';
 import { SCHEMA } from './database.js';
+import { sqliteRows } from '../utils/sqlite-rows.js';
 
 const copy=(from,to,table,columns,where='',params=[])=>{
   const names=columns.join(',');
   const insert=to.prepare('INSERT INTO '+table+'('+names+') VALUES ('+columns.map(()=>'?').join(',')+')');
   let count=0;
-  for(const row of from.prepare('SELECT '+names+' FROM '+table+(where?' WHERE '+where:'')).iterate(...params)){
+  for(const row of sqliteRows(from,'SELECT '+names+' FROM '+table+(where?' WHERE '+where:''),...params)){
     insert.run(...columns.map(name=>row[name]));count++;
   }
   return count;
@@ -51,7 +52,7 @@ export const exportRollback=(repo,destination)=>{
           counts[table]=copy(source,target,table,columns);
         counts.evidence=copy(source,target,'evidence',['id','task_id','body','created'],"json_extract(body,'$.repositoryId')=?",[entry.id]);
         let projectedActivity=0,provenanceActivity=0;
-        for(const row of source.prepare('SELECT * FROM activity WHERE repository_id=? ORDER BY recorded').iterate(entry.id)){
+        for(const row of sqliteRows(source,'SELECT * FROM activity WHERE repository_id=? ORDER BY recorded',entry.id)){
           const changed=target.prepare('INSERT OR IGNORE INTO activity VALUES (?,?,?,?)').run(row.task_id,row.kind,row.item,row.recorded).changes;
           projectedActivity+=Number(changed);
           // Keep the entire multi-branch/worktree record even when the v1

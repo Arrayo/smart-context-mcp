@@ -1,10 +1,20 @@
-# Smart Context MCP 2.8.3 — DevCtx
+# Smart Context MCP 2.8.4 — DevCtx
 
 **Persistent technical memory and ticket continuity for coding agents.**
 
 DevCtx helps an agent resume work without having to reconstruct every previous decision, failed attempt or open question. Git already preserves code and commits; DevCtx preserves the technical reasoning, task state and test evidence that Git does not contain. It is not a replacement for the agent's editor, shell, search tools or test runner.
 
 Version 2.8.0 deliberately focuses on a three-tool core. It replaces the broader 2.7 API with task continuity, durable knowledge and change review. No claimed token-savings percentage, forced task calls or background code indexing.
+
+### What changes in 2.8.4
+
+- Migration preserves explicit closed/archived statuses instead of reopening a ticket because of historical pending items. The doctor reports suspicious previously reopened tasks as `migrationStatusReview` for manual inspection; newer checkpoints are never silently overwritten.
+- Legacy reconciliation checks logical SQLite data, not temporary WAL creation or checkpointing. Concurrent changes still stop migration safely; both databases are preserved.
+- SQLite iteration keeps prepared statements alive on older supported Node 22 releases.
+- Claude setup uses Node from PATH, respects existing user/local or custom project launchers and avoids installing duplicate hooks. Existing duplicate scopes are reported, not deleted. Use `smart-context-init --target . --clients claude --instructions-only` if you manage your own launcher or hooks.
+- Imported tasks without a known branch can be updated or archived without attributing the session checkout's Git facts. Explicitly select the actual repository/worktree when attaching a branch.
+
+The 2.8.4 upgrade keeps the existing `~/.devctx/shared-2.8.3.sqlite` database. Stop older clients, back it up, restart with the new package and run `smart-context-doctor`. Review any migration warnings before changing ticket status; no automatic destructive repair is performed.
 
 ### What changes in 2.8.3
 
@@ -33,10 +43,10 @@ Version 2.8.0 deliberately focuses on a three-tool core. It replaces the broader
 
 ## Quick start
 
-Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.3**.
+Requires Node.js 22.13+ (Node 24 recommended). Git is needed for repository/worktree support. A compatibility fallback handles Git versions without NUL-delimited worktree listings (such as Git 2.25); ambiguous legacy paths are rejected rather than mixed across projects. This documentation describes version **2.8.4**.
 
 ```bash
-npm install -g smart-context-mcp@2.8.3
+npm install -g smart-context-mcp@2.8.4
 smart-context-server --version
 # Run from the project directory:
 smart-context-init --target . --clients all

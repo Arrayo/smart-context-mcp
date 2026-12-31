@@ -16,6 +16,8 @@ export const canonicalTaskId=(db,repo,id)=>{
 };
 export const membersOf=(db,id)=>db.shared?db.prepare('SELECT * FROM task_memberships WHERE task_id=? ORDER BY created,repository_id,branch').all(id).map(row=>({...row,context:parse(row.context)})):[];
 export const localMember=(db,repo,id,branch=repo.branch)=>db.shared?db.prepare('SELECT * FROM task_memberships WHERE task_id=? AND repository_id=? AND branch=?').get(id,identity(repo),branch||''):null;
+export const legacyBranchlessMember=(db,repo,id)=>db.shared&&localMember(db,repo,id,null)&&db.prepare(
+  "SELECT 1 FROM task_sources WHERE task_id=? AND repository_id=? AND COALESCE(json_extract(snapshot,'$.branch'),'')='' LIMIT 1").get(id,identity(repo));
 export const repositoryMembers=(db,repo,id)=>membersOf(db,id).filter(m=>m.repository_id===identity(repo));
 const contextOf=state=>({files:state.files||[],symbols:state.symbols||[],gitAtCheckpoint:state.gitAtCheckpoint||null});
 export const attachMember=(db,repo,id,{branch=repo.branch,state={},initialCommit=repo.head,root=repo.root}={})=>{
@@ -74,10 +76,13 @@ export const importTaskRow=(db,repo,row,source)=>{
     if(conflicts.length)merged.migrationConflicts=[...new Map(conflicts.map(conflict=>[JSON.stringify(conflict),conflict])).values()];
     for(const field of ['questions','blockers','completed','decisions','attempts'])merged[field]=unique([...(primary[field]||[]),...(other[field]||[])]);
     for(const field of ['nextStep','waitingFor','currentFocus'])if(!merged[field]&&other[field])merged[field]=other[field];
+    // Status is an explicit lifecycle decision, not a consequence of
+    // historical notes. Prefer the latest explicit checkpoint; tied states
+    // favor unresolved work and otherwise archived over completed.
     const statuses=[original.status,state.status];
-    if(statuses.includes('blocked'))merged.status='blocked';
-    else if(statuses.includes('open')||merged.questions?.length||merged.blockers?.length||merged.nextStep||merged.waitingFor)merged.status='open';
-    else if(statuses.includes('completed'))merged.status='completed';
+    merged.status=primary.status||other.status||'open';
+    if(row.updated===existing.updated&&statuses[0]!==statuses[1])
+      merged.status=['blocked','open','archived','completed'].find(status=>statuses.includes(status))||merged.status;
     const {files,symbols,gitAtCheckpoint,initialCommit,...canonical}=merged;
     db.prepare('UPDATE tasks SET goal=?,state=?,revision=?,updated=? WHERE id=?').run(newer?redactValue(row.goal):existing.goal,json(canonical),Math.max(row.revision,existing.revision)+1,newer?row.updated:existing.updated,id);
   }
@@ -92,3 +97,21 @@ export const importTaskRow=(db,repo,row,source)=>{
   return id;
 };
 export const historicalSources=(db,id)=>db.shared?db.prepare('SELECT repository_id,legacy_id,source,snapshot FROM task_sources WHERE task_id=? ORDER BY repository_id,legacy_id').all(id).map(row=>({...row,snapshot:parse(row.snapshot)})):[];
+
+// Existing 2.8.3 ledgers may have reopened all-terminal imports. Never
+// silently undo a later user checkpoint. The report provides evidence and
+// leaves correcting a ticket's lifecycle to an explicit user action.
+export const migrationStatusReview=(db,repo)=>{
+  if(!db.shared)return [];
+  const tasks=db.prepare("SELECT t.id,t.ticket,t.state,t.updated,t.revision FROM tasks t WHERE json_extract(t.state,'$.status') IN ('open','blocked') AND EXISTS (SELECT 1 FROM task_memberships m WHERE m.task_id=t.id AND m.repository_id=?)").all(identity(repo));
+  const result=[];
+  for(const task of tasks){
+    const records=historicalSources(db,task.id).map(source=>source.snapshot);
+    if(records.length<2||records.some(row=>!['archived','completed'].includes(row.state?.status)))continue;
+    records.sort((a,b)=>String(b.updated).localeCompare(String(a.updated)));
+    result.push({taskId:task.id,ticket:task.ticket,status:parse(task.state).status,expectedRevision:task.revision,
+      priorStatuses:unique(records.map(row=>row.state.status)),mostRecentImportedStatus:records[0].state.status,
+      checkpointUpdatedSinceImport:task.updated!==records[0].updated,action:'review_manually'});
+  }
+  return result;
+};
