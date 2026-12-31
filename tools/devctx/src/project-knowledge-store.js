@@ -1,3 +1,4 @@
+import { sqliteRows } from './utils/sqlite-rows.js';
 import { verificationFreshness } from './utils/test-evidence.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -206,7 +207,7 @@ export const migrateProjectKnowledge = (db, root) => {
   for (const item of Array.isArray(lessons) ? lessons : []) if (item?.text && item.kind) storeReportedLesson(db,item,root,{legacy:true});
   // Import retained snapshots as well, including sessions older than the old
   // learning horizon. Keep legacy blockers as historical, not current facts.
-  for (const row of db.prepare('SELECT session_id,goal,snapshot_json,updated_at FROM sessions').iterate()) {
+  for (const row of sqliteRows(db,'SELECT session_id,goal,snapshot_json,updated_at FROM sessions')) {
     const snapshot = parse(row.snapshot_json,{});
     for (const [kind, field] of [['reported_completed','completed'],['reported_decision','decisions'],['reported_blocker','blockers']]) {
       for (const text of Array.isArray(snapshot[field]) ? snapshot[field] : []) {

@@ -10,7 +10,7 @@ const directory = path.dirname(fileURLToPath(import.meta.url));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devctx-test-home-'));
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => !key.toUpperCase().startsWith('DEVCTX_') &&
-    !['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME'].includes(key.toUpperCase())));
+    !['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR'].includes(key.toUpperCase())));
 Object.assign(env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, '.config') });
 const core = process.argv.includes('--core');
 const files = fs.readdirSync(directory)

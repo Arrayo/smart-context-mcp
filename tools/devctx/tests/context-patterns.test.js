@@ -2,24 +2,25 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { recordContextAccess, predictContextFiles, cleanupStalePatterns } from '../src/context-patterns.js';
 
-const TEST_DB_PATH = path.join(process.cwd(), '.devctx', 'test-state.sqlite');
+const TEMP_STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'devctx-context-patterns-'));
+const TEST_DB_PATH = path.join(TEMP_STATE, 'state.sqlite');
+const previousDbPath = process.env.DEVCTX_STATE_DB_PATH;
 
 const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
 const SKIP_SQLITE_TESTS = nodeMajor < 22;
 
 describe('context-patterns', { skip: SKIP_SQLITE_TESTS ? 'SQLite tests require Node 22+' : false }, () => {
   before(() => {
-    if (fs.existsSync(TEST_DB_PATH)) {
-      fs.unlinkSync(TEST_DB_PATH);
-    }
+    process.env.DEVCTX_STATE_DB_PATH = TEST_DB_PATH;
   });
 
   after(() => {
-    if (fs.existsSync(TEST_DB_PATH)) {
-      fs.unlinkSync(TEST_DB_PATH);
-    }
+    if (previousDbPath === undefined) delete process.env.DEVCTX_STATE_DB_PATH;
+    else process.env.DEVCTX_STATE_DB_PATH = previousDbPath;
+    fs.rmSync(TEMP_STATE, { recursive: true, force: true });
   });
 
   describe('recordContextAccess', () => {

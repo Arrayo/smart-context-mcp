@@ -6,6 +6,7 @@ import { sharedMode, scopedDatabase, identity } from '../src/core/shared-scope.j
 import { assertSharedFormat } from '../src/core/shared-store.js';
 import { exportRollback } from '../src/core/rollback.js';
 import { openStore } from '../src/core/database.js';
+import { migrationStatusReview } from '../src/core/memberships.js';
 try {
   const repo=repository();
   const rollbackAt=process.argv.indexOf('--rollback-export');
@@ -53,7 +54,7 @@ try {
       const db=scopedDatabase(raw,repo);
       return {status:'healthy',schema:'shared-1',namespace:registration.namespace,repositories:raw.prepare('SELECT count(*) n FROM repository_registry').get().n,
         tasks:db.prepare('SELECT count(DISTINCT task_id) n FROM task_memberships WHERE repository_id=?').get(identity(repo)).n,
-        memory:db.prepare('SELECT count(*) n FROM memory').get().n,backup:registration.backup,legacyPreserved:fs.existsSync(repo.stateFile),imports:db.prepare('SELECT * FROM imports').all()};
+        memory:db.prepare('SELECT count(*) n FROM memory').get().n,backup:registration.backup,legacyPreserved:fs.existsSync(repo.stateFile),migrationStatusReview:migrationStatusReview(db,repo),imports:db.prepare('SELECT * FROM imports').all()};
     }catch(error){return {status:'temporarily_unavailable_or_unknown',advice:'Preserve database; inspect a backup.',error:error.message};}
     finally{raw.close();}
   };
